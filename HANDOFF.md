@@ -10,6 +10,10 @@
 
 **Delivery:** Gap analysis rebased onto current SI04-01 `main`; focused and full repository mock gates pass locally
 
+## Supplemental update — CPU utilization V3.1 (2026-12-10)
+
+`cpu-utilization-v3.1.sh` displays OCI Console instance display name, OCI hostname and OS hostname in the dashboard header. Reads only `hostname` and `displayName` via local IMDSv2 once at startup, using optional curl with proxy bypass, bounded timeouts and no redirect or IMDSv1 fallback. Missing metadata is marked unavailable and the node title falls back to OCI hostname or local OS hostname. V3 and V2 remain unchanged. Existing monitoring and height budgeting retained. Published source verified; five isolated mocked identity-helper checks passed (success, timeout, null, control-character cleanup and field restriction). Full script and live OCI VM runtime not tested.
+
 ## Supplemental update — CPU utilization V3 (2026-12-10)
 
 `cpu-utilization-v3.sh` adds a dedicated top dashboard line labeled `VM NODE:` with the local Linux hostname, falling back to `/proc/sys/kernel/hostname` and then `unknown`. The existing system status line follows it, and the existing header-height calculation accounts for the extra row. V2 is preserved. This is a local Bash monitor, not an OCI API audit collector; no OCI SDK or credentials are needed. Source and published file verified; live Linux/OCI VM execution not verified.
