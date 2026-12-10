@@ -1185,6 +1185,7 @@ render() {
   fi
   if [[ -n "$ROOT_FS_ROW" ]]; then storage_line "$ROOT_FS_ROW"
   else line "${LABEL}Disk /${RESET}: usage unavailable"; fi
+  if (( INTERACTIVE && COLS < 85 )); then line "${DIM}  U=used F=free T=total (binary units)${RESET}"; fi
   line "  ${LABEL}OCI HOSTNAME:${RESET} ${VALUE}${OCI_HOSTNAME:-unavailable (IMDS: $IMDS_HOST_STATUS)}${RESET}"
   line "  ${LABEL}OS HOSTNAME:${RESET} ${VALUE}${OS_HOSTNAME}${RESET}"
   if [[ -n "$OCI_SHAPE$OCI_REGION$OCI_AD$OCI_FD" ]]; then
