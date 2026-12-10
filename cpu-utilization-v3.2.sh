@@ -499,9 +499,19 @@ clip_line() {
   done
   printf '%s' "$out"
 }
+CLIP_SGR=$'\e\\[[0-9;]*m'
 line() {
-  local value="${1-}"
-  if (( INTERACTIVE )); then value=$(clip_line "$value" "$COLS"); fi
+  local value="${1-}" plain
+  if (( INTERACTIVE )); then
+    # Fast path: most lines are width-budgeted already. Only lines whose
+    # visible text comes near the edge pay for the per-character clipper
+    # (and its subshell). The +2 margin covers a double-width glyph.
+    plain=$value
+    while [[ "$plain" =~ $CLIP_SGR ]]; do plain=${plain//"${BASH_REMATCH[0]}"/}; done
+    # Clip to COLS-1: a character in the last column followed by ESC[K is
+    # erased on xterm/VTE, and wraps early on terminals without deferred wrap.
+    (( ${#plain} + 2 >= COLS )) && value=$(clip_line "$value" "$(( COLS - 1 ))")
+  fi
   FRAME+="${value}${CLR}"$'\n'
 }
 
@@ -757,7 +767,10 @@ render() {
   if [[ -n "$OCI_SHAPE$OCI_REGION$OCI_AD$OCI_FD" ]]; then
     line "  ${LABEL}shape${RESET} ${OCI_SHAPE:-?}  ${LABEL}region${RESET} ${OCI_REGION:-?}  ${OCI_AD:-AD-?}  ${OCI_FD:-FD-?}"
   fi
-  if (( ! INTERACTIVE )); then line "  UTC: $clock"; fi
+  if (( ! INTERACTIVE )); then
+    line "  UTC: $clock"
+    clock=''
+  fi
   line "  ${LABEL}up${RESET} ${VALUE}$(fmt_uptime "$up")${RESET}   ${LABEL}load${RESET} ${VALUE}${load1} ${load5} ${load15}${RESET}   ${LABEL}tasks${RESET} ${VALUE}${procs}${RESET}$( [[ -n $temp ]] && printf '   %stemp%s %s%s°C%s' "$LABEL" "$RESET" "$ACCENT" "$temp" "$RESET" )   ${DIM}${clock} ${kernel}${RESET}"
   sec_end S_HEAD N_HEAD
 
@@ -765,7 +778,7 @@ render() {
   local cores=$(( NCPU - 1 ))
   sec_begin
   rule "CPU"
-  meter "total" "${CPU_PCT[0]:-0}" "$cores vCPUs"
+  meter "total" "${CPU_PCT[0]:-0}" "$cores vCPU$( (( cores == 1 )) || printf s )"
   line "  ${LABEL}iowait${RESET} ${VALUE}${CPU_IOWAIT}%${RESET}  ${LABEL}steal${RESET} ${VALUE}${CPU_STEAL}%${RESET}"
   sec_end S_CPU N_CPU
 
