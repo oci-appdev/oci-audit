@@ -329,9 +329,10 @@ sample_net() {
   (( glob_was_on )) && set +f
   RX_TOTAL=$rx; TX_TOTAL=$tx
   local now elapsed
-  now=$(now_ms)
-  if (( PREV_RX >= 0 && PREV_MS > 0 )); then
-    elapsed=$(( now - PREV_MS )); (( elapsed < 1 )) && elapsed=1
+  now=$(io_clock_ms) || return
+  RX_RATE=0; TX_RATE=0
+  if (( PREV_RX >= 0 && PREV_MS > 0 && now > PREV_MS )); then
+    elapsed=$(( now - PREV_MS ))
     RX_RATE=$(( (rx - PREV_RX) * 1000 / elapsed ))
     TX_RATE=$(( (tx - PREV_TX) * 1000 / elapsed ))
     (( RX_RATE < 0 )) && RX_RATE=0
@@ -366,7 +367,7 @@ io_decimal() { local n=$1; printf '%d.%02d' "$((n/100))" "$((n%100))"; }
 
 sample_disk_io() {
   local now elapsed=0 major minor dev r rm rs rt w wm ws wt infl busy weighted rest key path slave
-  local pr prs prt pw pws pwt pb pq dr ds dt dw dws dwt db dq busy100 rq wq
+  local pr prs prt pw pws pwt pb pq dr ds dt dw dws dwt db dq busy100 rq wq qfmt bfmt
   local sum_dr=0 sum_dw=0 sum_ds=0 sum_dws=0 sum_dt=0 sum_dwt=0 sum_dq=0 valid=0
   now=$(io_clock_ms) || return
   (( D_MS > 0 && now > D_MS )) && elapsed=$((now-D_MS))
@@ -381,8 +382,9 @@ sample_disk_io() {
     path="/sys/dev/block/$major:$minor"
     [[ -e "$path" && ! -e "$path/partition" ]] || continue
     # Any lower-level slave means this is a stacked device.
+    slave=''
     for slave in "$path"/slaves/*; do [[ -e "$slave" ]] && break; done
-    [[ -e "$slave" ]] && continue
+    [[ -n "$slave" && -e "$slave" ]] && continue
     [[ "$r $rs $rt $w $ws $wt $infl $busy $weighted" =~ ^[0-9]+(\ [0-9]+){8}$ ]] || continue
     key="$major:$minor:$dev"
     D_NEXT[$key]="$r $rs $rt $w $ws $wt $busy $weighted"
@@ -401,9 +403,11 @@ sample_disk_io() {
     busy100=$((db*10000/elapsed)); ((busy100>10000)) && busy100=10000
     ((busy100>D_MAX_BUSY100)) && D_MAX_BUSY100=$busy100
     rq='n/a'; wq='n/a'
-    ((dr>0)) && rq=$(io_decimal "$((dt*100/dr))")
-    ((dw>0)) && wq=$(io_decimal "$((dwt*100/dw))")
-    D_ROWS[$key]="$dev | R $((dr*1000/elapsed)) ops/s | W $((dw*1000/elapsed)) ops/s"$'\n'"  R $((ds*512000/elapsed)) B/s | W $((dws*512000/elapsed)) B/s"$'\n'"  R $((rs*512)) B total | W $((ws*512)) B total"$'\n'"  await R $rq ms W $wq ms | busy $(io_decimal "$busy100")%"$'\n'"  queue avg $(io_decimal "$((dq*100/elapsed))") | in-flight $infl"
+    ((dr>0)) && printf -v rq '%d.%02d' "$((dt/dr))" "$((dt*100/dr%100))"
+    ((dw>0)) && printf -v wq '%d.%02d' "$((dwt/dw))" "$((dwt*100/dw%100))"
+    printf -v bfmt '%d.%02d' "$((busy100/100))" "$((busy100%100))"
+    printf -v qfmt '%d.%02d' "$((dq/elapsed))" "$((dq*100/elapsed%100))"
+    D_ROWS[$key]="$dev | R $((dr*1000/elapsed)) ops/s | W $((dw*1000/elapsed)) ops/s"$'\n'"  R $((ds*512000/elapsed)) B/s | W $((dws*512000/elapsed)) B/s"$'\n'"  R $((rs*512)) B total | W $((ws*512)) B total"$'\n'"  await R $rq ms W $wq ms | busy $bfmt%"$'\n'"  queue avg $qfmt | in-flight $infl"
   done < /proc/diskstats
   D_PREV=()
   for key in "${D_KEYS[@]}"; do D_PREV[$key]=${D_NEXT[$key]}; done
@@ -440,8 +444,10 @@ metric_rows() {
     "Memory cache: $MEM_CACHE B"
     "Swap: used $SWAP_USED B | total $SWAP_TOTAL B"
     "NETWORK (selected guest interfaces)"
-    "Receive: $RX_RATE B/s | total $RX_TOTAL B"
-    "Transmit: $TX_RATE B/s | total $TX_TOTAL B"
+    "Receive: $RX_RATE B/s"
+    "Receive total: $RX_TOTAL B"
+    "Transmit: $TX_RATE B/s"
+    "Transmit total: $TX_TOTAL B"
     "DISK I/O (leaf whole devices)"
     "Devices with interval data: $D_VALID/$D_COUNT"
   )
