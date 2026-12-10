@@ -71,6 +71,8 @@ Keys while running:
 OCI names are read from IMDSv2 at startup when curl is available.
 If metadata is unavailable, the local OS hostname and IMDS status are shown.
 Redirected frames include a UTC timestamp. CPU counts are OS-visible vCPUs.
+Disk U/F/T = used/free/total; binary units in dashboard, exact bytes in metrics.
+Root filesystem usage is always shown near the top; m shows every collected mount.
 
 History is collected only while the script runs, so a 6h chart needs 6h
 of uptime to fill. Buckets already gathered are kept when you switch windows.
@@ -347,6 +349,7 @@ sample_net() {
 # loop devices, or compressed RAM disks. Leaf virtual cloud disks are included.
 declare -A D_PREV=() D_NEXT=() D_ROWS=()
 declare -a D_KEYS=() FS_ROWS=()
+ROOT_FS_ROW=''
 D_MS=0 D_VALID=0 D_COUNT=0 D_READ_B=0 D_WRITE_B=0 D_READ_OP=0 D_WRITE_OP=0
 D_R_BPS=0 D_W_BPS=0 D_R_IOPS=0 D_W_IOPS=0 D_INFLIGHT=0
 D_QUEUE100=0 D_R_AWAIT100=0 D_W_AWAIT100=0 D_MAX_BUSY100=0
@@ -423,12 +426,47 @@ sample_disk_io() {
 }
 
 sample_filesystems() {
-  local fs size used avail cap mnt
-  FS_ROWS=()
-  while read -r fs size used avail cap mnt; do
+  local size used avail cap mnt
+  local -A seen=()
+  FS_ROWS=(); ROOT_FS_ROW=''
+  # Explicit root path is always requested first. GNU df's selected columns
+  # avoid splitting device names with spaces; the final target may contain spaces.
+  while read -r size used avail cap mnt; do
     [[ "$size" =~ ^[0-9]+$ && "$used" =~ ^[0-9]+$ && "$avail" =~ ^[0-9]+$ && "$cap" =~ ^[0-9]+%$ && -n "$mnt" ]] || continue
-    FS_ROWS+=("$size $used $avail $cap $mnt")
-  done < <(df -P -B1 "${REAL_MOUNTS[@]}" 2>/dev/null)
+    [[ -n "${seen[$mnt]:-}" ]] && continue
+    seen[$mnt]=1
+    if [[ "$mnt" == / ]]; then ROOT_FS_ROW="$size $used $avail $cap $mnt"
+    else FS_ROWS+=("$size $used $avail $cap $mnt"); fi
+  done < <(LC_ALL=C df -B1 --output=size,used,avail,pcent,target -- "${REAL_MOUNTS[@]}" 2>/dev/null)
+  [[ -n "$ROOT_FS_ROW" ]] && FS_ROWS=("$ROOT_FS_ROW" "${FS_ROWS[@]}")
+  return 0
+}
+
+# One compact line per filesystem. Values use binary units (GiB etc.).
+# Keep root usage near the top even when optional panels cannot fit.
+storage_line() {
+  local row=$1 size used avail cap mnt u f t label
+  read -r size used avail cap mnt <<< "$row"
+  u=$(human "$used"); f=$(human "$avail"); t=$(human "$size")
+  label="$mnt"
+  if (( INTERACTIVE && COLS < 85 )); then
+    label=$(short_path "$mnt")
+    line "${LABEL}Disk $label${RESET} $cap U:$u F:$f T:$t"
+  else
+    line "${LABEL}Disk $label${RESET} $cap used | Used: $u | Free: $f | Total: $t"
+  fi
+}
+
+storage_rows() {
+  local limit=$1 row size used avail cap mnt shown=0
+  for row in "${FS_ROWS[@]}"; do
+    read -r size used avail cap mnt <<< "$row"
+    [[ "$mnt" == / ]] && continue
+    (( shown >= limit )) && break
+    storage_line "$row"
+    (( shown++ ))
+  done
+  return 0
 }
 
 # Detailed metric lines are built only when requested or redirected.
@@ -443,6 +481,14 @@ metric_rows() {
     "Memory available: $((MEM_TOTAL-MEM_USED)) B | total $MEM_TOTAL B"
     "Memory cache: $MEM_CACHE B"
     "Swap: used $SWAP_USED B | total $SWAP_TOTAL B"
+    "FILESYSTEM USAGE (bytes)"
+  )
+  for row in "${FS_ROWS[@]}"; do
+    read -r size used avail cap mnt <<< "$row"
+    METRIC_LINES+=("$mnt | used $cap" "  used $used B | free $avail B" "  total $size B")
+  done
+  (( ${#FS_ROWS[@]} > 0 )) || METRIC_LINES+=("No supported filesystem data")
+  METRIC_LINES+=(
     "NETWORK (selected guest interfaces)"
     "Receive: $RX_RATE B/s"
     "Receive total: $RX_TOTAL B"
@@ -462,12 +508,7 @@ metric_rows() {
   for key in "${D_KEYS[@]}"; do
     while IFS= read -r row; do METRIC_LINES+=("$row"); done <<< "${D_ROWS[$key]}"
   done
-  METRIC_LINES+=("FILESYSTEM USAGE (bytes)")
-  for row in "${FS_ROWS[@]}"; do
-    read -r size used avail cap mnt <<< "$row"
-    METRIC_LINES+=("$mnt | used $cap" "  used $used B | free $avail B" "  total $size B")
-  done
-  (( ${#FS_ROWS[@]} > 0 )) || METRIC_LINES+=("No supported filesystem data")
+  return 0
 }
 
 render_metrics() {
@@ -594,7 +635,8 @@ declare -a REAL_MOUNTS=()
 scan_mounts() {   # only physically-backed filesystems; skips tmpfs, cgroup, fuse, ...
   local -A seen=()
   local dev mp fstype rest
-  REAL_MOUNTS=()
+  REAL_MOUNTS=(/)
+  seen[/]=1
   while read -r dev mp fstype rest; do
     case "$fstype" in
       ext2|ext3|ext4|xfs|btrfs|zfs|f2fs|jfs|reiserfs|bcachefs|\
@@ -1141,6 +1183,8 @@ render() {
   else
     line "${BOLD}${TITLE} ${DOT} VM NODE: ${OCI_HOSTNAME:-$OS_HOSTNAME}${RESET}"
   fi
+  if [[ -n "$ROOT_FS_ROW" ]]; then storage_line "$ROOT_FS_ROW"
+  else line "${LABEL}Disk /${RESET}: usage unavailable"; fi
   line "  ${LABEL}OCI HOSTNAME:${RESET} ${VALUE}${OCI_HOSTNAME:-unavailable (IMDS: $IMDS_HOST_STATUS)}${RESET}"
   line "  ${LABEL}OS HOSTNAME:${RESET} ${VALUE}${OS_HOSTNAME}${RESET}"
   if [[ -n "$OCI_SHAPE$OCI_REGION$OCI_AD$OCI_FD" ]]; then
@@ -1210,17 +1254,10 @@ render() {
   line "$(printf '%s%-9s%s %s%s%s   %sbuffers + reclaimable page cache%s' "$LABEL" "cache" "$RESET" "$VALUE" "$(human "$MEM_CACHE")" "$RESET" "$DIM" "$RESET")"
   sec_end S_MEM N_MEM
 
-  # ---- disks
-  sec_begin
-  rule "DISK USAGE"
-  local shown=0 fsrow size used avail cap mnt
-  for fsrow in "${FS_ROWS[@]}"; do
-    read -r size used avail cap mnt <<< "$fsrow"
-    meter "$(short_path "$mnt")" "${cap%%%}" "$(human "$used") / $(human "$size")"
-    (( ++shown >= 5 && INTERACTIVE )) && break
-  done
-  (( shown == 0 )) && line "${DIM}  no filesystems reported${RESET}"
-  sec_end S_DISK N_DISK
+  # ---- additional filesystems; root usage is always in the header.
+  local fsrow other_fs=0
+  other_fs=${#FS_ROWS[@]}
+  [[ -n "$ROOT_FS_ROW" ]] && (( other_fs-- ))
 
   # ---- network
   sec_begin
@@ -1241,24 +1278,32 @@ render() {
   line "${MUTED}  q quit | m metrics | d inventory${RESET}${DIM} ${MID} 1-5 history ${MID} refresh ${INTERVAL}s ${MID} v${VERSION}${RESET}"
   sec_end S_FOOT N_FOOT
 
-  # ---- fit to the terminal. The history charts and the process table are the
-  # point of the panel, so both keep a reserved minimum and the surplus is
-  # spent widening them. Blank separators are the first thing sacrificed.
+  # ---- fit to the terminal: root capacity is reserved in the header.
+  # Prioritize additional filesystems and network before charts/processes.
   local budget=$(( ROWS - 1 ))
-  (( INTERACTIVE )) || budget=9999        # redirected output is not height-limited
-  local avail=$(( budget - N_HEAD - N_CPU - N_CORE - N_MEM - N_FOOT ))
-  local hrows=0 hcharts=0 prows=0 show_net=0 show_disk=0 show_core=1
-  if (( avail < 8 )); then                # no room for per-core bars
-    show_core=0; avail=$(( avail + N_CORE ))
+  (( INTERACTIVE )) || budget=9999
+  local avail=$(( budget - N_HEAD - N_CPU - N_MEM - N_FOOT ))
+  local hrows=0 hcharts=0 prows=0 show_net=0 show_disk=0 show_core=0 disk_rows=0
+  if (( other_fs > 0 && avail >= 2 )); then
+    disk_rows=$(( avail - 1 ))
+    (( INTERACTIVE && disk_rows > 5 )) && disk_rows=5
+    (( disk_rows > other_fs )) && disk_rows=$other_fs
+    show_disk=1; avail=$(( avail - disk_rows - 1 ))
   fi
-  (( avail >= 3 )) && { hrows=1; hcharts=1; avail=$(( avail - 3 )); }   # rule+keys+cpu
-  (( avail >= 5 )) && { prows=3;            avail=$(( avail - 5 )); }   # rule+header+3
-  while (( hcharts && hcharts < 3 && avail >= hrows )); do (( hcharts++ )); avail=$(( avail - hrows )); done
-  (( hrows == 1 && CHART_ROWS >= 2 && avail >= hcharts )) && { hrows=2; avail=$(( avail - hcharts )); }
-  while (( prows > 0 && prows < 6 && avail >= 1 )); do (( prows++, avail-- )); done
-  (( avail >= N_NET  )) && { show_net=1;  avail=$(( avail - N_NET  )); }
-  (( avail >= N_DISK )) && { show_disk=1; avail=$(( avail - N_DISK )); }
-  while (( hrows > 0 && hrows < CHART_ROWS && avail >= hcharts )); do (( hrows++ )); avail=$(( avail - hcharts )); done
+  (( avail >= N_NET )) && { show_net=1; avail=$((avail-N_NET)); }
+  if (( avail >= N_CORE + 3 )); then show_core=1; avail=$((avail-N_CORE)); fi
+  (( avail >= 3 )) && { hrows=1; hcharts=1; avail=$((avail-3)); }
+  (( avail >= 5 )) && { prows=3; avail=$((avail-5)); }
+  while (( hcharts && hcharts < 3 && avail >= hrows )); do ((hcharts++)); avail=$((avail-hrows)); done
+  while (( prows > 0 && prows < 6 && avail >= 1 )); do ((prows++,avail--)); done
+  while (( hrows > 0 && hrows < CHART_ROWS && avail >= hcharts )); do ((hrows++)); avail=$((avail-hcharts)); done
+
+  sec_begin
+  if (( show_disk )); then
+    rule "DISK USAGE (U used / F free / T total)"
+    storage_rows "$disk_rows"
+  fi
+  sec_end S_DISK N_DISK
 
   sec_begin; (( hcharts )) && hist_panel "$hrows" "$hcharts"; sec_end S_HIST N_HIST
   sec_begin; (( prows ))   && proc_panel "$prows";            sec_end S_PROC N_PROC
@@ -1267,11 +1312,10 @@ render() {
   # and welds the next panel onto the last line.
   local cpu_part="$S_CPU"
   (( show_core )) && cpu_part+="$S_CORE"
-  local -a parts=("$S_HEAD" "$cpu_part")
-  (( hcharts ))   && parts+=("$S_HIST")
-  parts+=("$S_MEM")
+  local -a parts=("$S_HEAD" "$cpu_part" "$S_MEM")
   (( show_disk )) && parts+=("$S_DISK")
   (( show_net ))  && parts+=("$S_NET")
+  (( hcharts ))   && parts+=("$S_HIST")
   (( prows ))     && parts+=("$S_PROC")
   parts+=("$S_FOOT")
 
