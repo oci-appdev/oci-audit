@@ -684,7 +684,7 @@ proc_panel() {   # costs 2 + $1 lines
 clean_node_name() {
   local value
   # Remove complete ANSI CSI/OSC sequences and any remaining control bytes.
-  value=$(printf '%s' "$1" | LC_ALL=C sed -E $'s/\\x1b\\][^\\x07\\x1b]*(\\x07|\\x1b\\\\\\\\)//g; s/\\x1b\\[[0-?]*[ -/]*[@-~]//g; s/\\x1b[@-_]//g' | LC_ALL=C tr -d '[:cntrl:]')
+  value=$(printf '%s' "$1" | LC_ALL=C sed -E 's/\x1b\][^\x07\x1b]*(\x07|\x1b\\)//g; s/\x1b\[[0-?]*[ -/]*[@-~]//g; s/\x1b[@-_]//g' | LC_ALL=C tr -d '[:cntrl:]')
   [[ -n "${value//[[:space:]]/}" && "$value" != null ]] || return 1
   if (( ASCII )); then value=$(printf '%s' "$value" | LC_ALL=C tr -cd '[:print:]'); fi
   [[ -n "${value//[[:space:]]/}" ]] || return 1
