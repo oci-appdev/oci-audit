@@ -10,6 +10,10 @@
 
 **Delivery:** Gap analysis rebased onto current SI04-01 `main`; focused and full repository mock gates pass locally
 
+## Supplemental update — CPU utilization V3 (2026-12-10)
+
+`cpu-utilization-v3.sh` adds a dedicated top dashboard line labeled `VM NODE:` with the local Linux hostname, falling back to `/proc/sys/kernel/hostname` and then `unknown`. The existing system status line follows it, and the existing header-height calculation accounts for the extra row. V2 is preserved. This is a local Bash monitor, not an OCI API audit collector; no OCI SDK or credentials are needed. Source and published file verified; live Linux/OCI VM execution not verified.
+
 ## Supplemental milestone — old-to-new landing-zone migration checklist
 
 `LANDING-ZONE-MIGRATION-CHECKLIST.md` is the execution checklist for moving legacy OCI resources from old landing-zone compartments into the new landing-zone structure, with special handling for the old `172.16.0.0/16` network and the new `10.0.0.0/8` network boundary.
