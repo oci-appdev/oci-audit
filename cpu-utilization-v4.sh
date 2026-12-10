@@ -769,19 +769,35 @@ init_node_identity() {
 
 # ---- V4: startup-only configuration inventory -----------------------------
 shape_number() {
-  local json=$1 key=$2 value rest re
+  local json=$1 key=$2 value='' rest re scalar found=0 name token delim
   case "$key" in ocpus|memoryInGBs|networkingBandwidthInGbps|maxVnicAttachments) ;; *) return 1 ;; esac
   if command -v jq >/dev/null 2>&1; then
     value=$(jq -er --arg key "$key" 'if type == "object" then .[$key] | select(type == "number" and . >= 0) else empty end' <<< "$json" 2>/dev/null) || return 1
   else
-    # Only the documented flat numeric object is accepted without jq.
-    [[ "$json" =~ ^[[:space:]]*\{[[:space:]]*(\"[A-Za-z0-9_]+\"[[:space:]]*:[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*,[[:space:]]*)*\"[A-Za-z0-9_]+\"[[:space:]]*:[[:space:]]*[0-9]+([.][0-9]+)?[[:space:]]*\}[[:space:]]*$ ]] || return 1
-    re="\"$key\"[[:space:]]*:[[:space:]]*([0-9]+([.][0-9]+)?)[[:space:]]*[,}]"
-    [[ "$json" =~ $re ]] || return 1
-    value=${BASH_REMATCH[1]}; rest=${json#*"${BASH_REMATCH[0]}"}
-    [[ "$rest" != *"\"$key\""* ]] || return 1
+    # Consume flat JSON properties, allowing unrelated strings, booleans and null.
+    scalar='("([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?|true|false|null)'
+    re='^[[:space:]]*"([A-Za-z0-9_]+)"[[:space:]]*:[[:space:]]*'"$scalar"'[[:space:]]*([,}])'
+    [[ "$json" =~ ^[[:space:]]*\{ ]] || return 1
+    rest=${json#*\{}
+    while [[ "$rest" =~ $re ]]; do
+      name=${BASH_REMATCH[1]}; token=${BASH_REMATCH[2]}
+      delim=${BASH_REMATCH[7]}; rest=${rest#"${BASH_REMATCH[0]}"}
+      if [[ "$name" == "$key" ]]; then
+        (( found == 0 )) || return 1
+        found=1; value=$token
+      fi
+      if [[ "$delim" == '}' ]]; then
+        [[ "$rest" =~ ^[[:space:]]*$ ]] || return 1
+        break
+      fi
+    done
+    [[ "${delim:-}" == '}' && "$found" == 1 ]] || return 1
   fi
   [[ "$value" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  if [[ "$value" == *.* ]]; then
+    while [[ "$value" == *0 ]]; do value=${value%0}; done
+    value=${value%.}
+  fi
   printf '%s' "$value"
 }
 
@@ -963,8 +979,7 @@ render_details() {
 }
 
 render() {
-  local kernel up load1 load5 load15 procs temp clock
-  read -r kernel < /proc/sys/kernel/osrelease
+  local up load1 load5 load15 procs temp clock
   read -r up _ < /proc/uptime
   read -r load1 load5 load15 procs _ < /proc/loadavg
   temp=$(read_temp)
@@ -1001,7 +1016,7 @@ render() {
     line "  UTC: $clock"
     clock=''
   fi
-  line "  ${LABEL}up${RESET} ${VALUE}$(fmt_uptime "$up")${RESET}   ${LABEL}load${RESET} ${VALUE}${load1} ${load5} ${load15}${RESET}   ${LABEL}tasks${RESET} ${VALUE}${procs}${RESET}$( [[ -n $temp ]] && printf '   %stemp%s %s%s°C%s' "$LABEL" "$RESET" "$ACCENT" "$temp" "$RESET" )   ${DIM}${clock} ${kernel}${RESET}"
+  line "  ${LABEL}up${RESET} ${VALUE}$(fmt_uptime "$up")${RESET}   ${LABEL}load${RESET} ${VALUE}${load1} ${load5} ${load15}${RESET}   ${LABEL}tasks${RESET} ${VALUE}${procs}${RESET}$( [[ -n $temp ]] && printf '   %stemp%s %s%s°C%s' "$LABEL" "$RESET" "$ACCENT" "$temp" "$RESET" )   ${DIM}${clock}${RESET}"
   sec_end S_HEAD N_HEAD
 
   # ---- CPU
