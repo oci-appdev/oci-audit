@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # cpu-utilization-v4.1.sh — a live, colourful Linux resource monitor.
-# V4.1: V4 inventory and live disk I/O, exact network bytes, and filesystem metrics.
+# V4.1.1: V4.1 metrics with balanced terminal layout and disk capacity clarification.
 # d toggles inventory; --details prints full inventory and exits.
 # Optional curl: IMDSv2 lookups once at startup; no OCI credentials needed.
 #
@@ -18,7 +18,7 @@
 set -uo pipefail
 
 # ----------------------------------------------------------------- options ---
-VERSION=4.1
+VERSION=4.1.1
 METRIC_MODE=0
 METRIC_OFFSET=0
 DETAIL_ONLY=0
@@ -71,7 +71,8 @@ Keys while running:
 OCI names are read from IMDSv2 at startup when curl is available.
 If metadata is unavailable, the local OS hostname and IMDS status are shown.
 Redirected frames include a UTC timestamp. CPU counts are OS-visible vCPUs.
-Disk U/F/T = used/free/total; binary units in dashboard, exact bytes in metrics.
+Disk U/F/T = used/available/total; binary units in dashboard, exact bytes in metrics.
+Filesystem percentages follow df (used / (used + available), rounded up).
 Root filesystem usage is always shown near the top; m shows every collected mount.
 
 History is collected only while the script runs, so a 6h chart needs 6h
@@ -482,6 +483,9 @@ metric_rows() {
     "Memory cache: $MEM_CACHE B"
     "Swap: used $SWAP_USED B | total $SWAP_TOTAL B"
     "FILESYSTEM USAGE (bytes)"
+    "Free = available to unprivileged users (df)."
+    "Used% = used/(used+available), rounded up."
+    "Reserved space may make used+available < total."
   )
   for row in "${FS_ROWS[@]}"; do
     read -r size used avail cap mnt <<< "$row"
@@ -1185,13 +1189,13 @@ render() {
   fi
   if [[ -n "$ROOT_FS_ROW" ]]; then storage_line "$ROOT_FS_ROW"
   else line "${LABEL}Disk /${RESET}: usage unavailable"; fi
-  if (( INTERACTIVE && COLS < 85 )); then line "${DIM}  U=used F=free T=total (binary units)${RESET}"; fi
   line "  ${LABEL}OCI HOSTNAME:${RESET} ${VALUE}${OCI_HOSTNAME:-unavailable (IMDS: $IMDS_HOST_STATUS)}${RESET}"
   line "  ${LABEL}OS HOSTNAME:${RESET} ${VALUE}${OS_HOSTNAME}${RESET}"
   if [[ -n "$OCI_SHAPE$OCI_REGION$OCI_AD$OCI_FD" ]]; then
     line "  ${LABEL}shape${RESET} ${OCI_SHAPE:-?}  ${LABEL}region${RESET} ${OCI_REGION:-?}  ${OCI_AD:-AD-?}  ${OCI_FD:-FD-?}"
   fi
-  if (( ! INTERACTIVE || ROWS >= 28 )); then
+  # Static inventory (also under d) only when there is room to spare.
+  if (( ! INTERACTIVE || ROWS >= 45 )); then
     line "  ${LABEL}OS:${RESET} $OS_DISTRO | ${OS_ARCH:-?}"
     line "  ${LABEL}Kernel:${RESET} ${OS_KERNEL:-unavailable}"
     line "  ${LABEL}CPU:${RESET} $CPU_MODEL"
@@ -1215,7 +1219,7 @@ render() {
   rule "CPU"
   meter "total" "${CPU_PCT[0]:-0}" "$cores vCPU$( (( cores == 1 )) || printf s )"
   line "  ${LABEL}iowait${RESET} ${VALUE}${CPU_IOWAIT}%${RESET}  ${LABEL}steal${RESET} ${VALUE}${CPU_STEAL}%${RESET}"
-  line "  load 1/5/15m: $load1 / $load5 / $load15"
+  (( INTERACTIVE )) || line "  load 1/5/15m: $load1 / $load5 / $load15"   # status line has it on screen
   if (( D_VALID > 0 )); then
     line "  disk R $D_R_IOPS ops/s | W $D_W_IOPS ops/s"
     line "  disk R $(human "$D_R_BPS")/s | W $(human "$D_W_BPS")/s"
@@ -1284,12 +1288,17 @@ render() {
   local budget=$(( ROWS - 1 ))
   (( INTERACTIVE )) || budget=9999
   local avail=$(( budget - N_HEAD - N_CPU - N_MEM - N_FOOT ))
-  local hrows=0 hcharts=0 prows=0 show_net=0 show_disk=0 show_core=0 disk_rows=0
+  local hrows=0 hcharts=0 prows=0 show_net=0 show_disk=0 show_core=0 disk_rows=0 fs_more=0 fs_cap=5
+  # Root is always in the header. Other filesystems get up to 5 rows on tall
+  # terminals but only 2 below 40 rows, so CPU history still fits; m lists all.
+  (( INTERACTIVE && ROWS < 40 )) && fs_cap=2
   if (( other_fs > 0 && avail >= 2 )); then
     disk_rows=$(( avail - 1 ))
-    (( INTERACTIVE && disk_rows > 5 )) && disk_rows=5
+    (( INTERACTIVE && disk_rows > fs_cap )) && disk_rows=$fs_cap
     (( disk_rows > other_fs )) && disk_rows=$other_fs
-    show_disk=1; avail=$(( avail - disk_rows - 1 ))
+    fs_more=$(( other_fs - disk_rows ))
+    (( fs_more > 0 && avail < disk_rows + 2 )) && fs_more=0
+    show_disk=1; avail=$(( avail - disk_rows - 1 - (fs_more > 0) ))
   fi
   (( avail >= N_NET )) && { show_net=1; avail=$((avail-N_NET)); }
   if (( avail >= N_CORE + 3 )); then show_core=1; avail=$((avail-N_CORE)); fi
@@ -1303,6 +1312,7 @@ render() {
   if (( show_disk )); then
     rule "DISK USAGE (U used / F free / T total)"
     storage_rows "$disk_rows"
+    (( fs_more > 0 )) && line "${DIM}  +${fs_more} more filesystem$( (( fs_more == 1 )) || printf s ) ${MID} press m${RESET}"
   fi
   sec_end S_DISK N_DISK
 
