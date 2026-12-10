@@ -10,6 +10,10 @@
 
 **Delivery:** Gap analysis rebased onto current SI04-01 `main`; focused and full repository mock gates pass locally
 
+## Supplemental update — CPU utilization V3.2 (2026-12-10)
+
+`cpu-utilization-v3.2.sh` was reconstructed from published V3.1 and the supplied V3.2 change report because the original local patch was not accessible. It adds the version flag, OCI shape/canonical region/short AD and FD, bounded six-field IMDSv2 lookups with an early stop for unreachable/no-curl, hostname status, escape-sequence cleaning and 128-character name limit, interactive width clipping, aggregate iowait/steal, OS-visible vCPU count, and UTC timestamps for redirected frames. V3.1 remains unchanged. Published implementation commit `9d2f172`, sanitizer correction `9cac51e`. Seven isolated Bash helper assertions passed for ANSI CSI/OSC cleanup, ASCII and colored clipping, wide characters, and CPU ratio bounds. These are not full-script tests; original patch's reported harness results do not certify this reconstruction. Full Bash script syntax/runtime, terminal-size integration and live Gov OCI metadata remain to be verified. V3.1 implementation commit `04bbd6d` is the parent of its handoff commit `9d6d564` and is present in main.
+
 ## Supplemental update — CPU utilization V3.1 (2026-12-10)
 
 `cpu-utilization-v3.1.sh` displays OCI Console instance display name, OCI hostname and OS hostname in the dashboard header. Reads only `hostname` and `displayName` via local IMDSv2 once at startup, using optional curl with proxy bypass, bounded timeouts and no redirect or IMDSv1 fallback. Missing metadata is marked unavailable and the node title falls back to OCI hostname or local OS hostname. V3 and V2 remain unchanged. Existing monitoring and height budgeting retained. Published source verified; five isolated mocked identity-helper checks passed (success, timeout, null, control-character cleanup and field restriction). Full script and live OCI VM runtime not tested.
