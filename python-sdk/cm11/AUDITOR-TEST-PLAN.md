@@ -33,4 +33,6 @@ F02–F05: verify known review gaps produce review_gaps.csv and summary counts w
 
 Validate GetBootVolume using inspect volumes in the approved source compartment; test known image-derived boot volumes, missing image ID, denied volume read, confirmed deleted source, ambiguous 404 without disposition, and non-404 denial despite a disposition. Compare against owner-approved source evidence and retain original 404 details. F09 live GovCloud validation with the actual auditor identity, known-object comparison, and explicit approval of legacy job migration is mandatory before merging PR #3. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md).
 
-F07: use the nine-test federation-verification-template.csv record and verify the actual auditor's user-bound SDK authentication. Shared SDK helper currently does not support federated session tokens; F08 must close that gap if required. No administrative credential substitution.
+F07: use the nine-test federation-verification-template.csv record and verify the actual auditor's user-bound SDK authentication. F08 adds opt-in session-token authentication to CM11; validate actual signer identity independently using the F08 procedure. No administrative credential substitution.
+
+F08: [auditor RBAC verification](AUDITOR-RBAC-VERIFICATION.md) and `auditor-rbac-verification-template.csv` require actual user-bound signed SDK calls, all read surfaces and negative effective-access review. No production mutation tests. F09 is still blocked until F07/F08 acceptance.
