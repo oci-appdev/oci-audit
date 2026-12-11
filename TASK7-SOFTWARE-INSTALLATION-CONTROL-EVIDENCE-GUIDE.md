@@ -235,3 +235,7 @@ evidence location and record:
 ## CM11 V2 live acceptance and release gate
 
 Use [F09 GovCloud acceptance](python-sdk/cm11/GOVCLOUD-ACCEPTANCE.md) to complete F07 federation, F08 auditor RBAC, F09 known-object comparison, restricted evidence indexing and scheduled-job migration approval. The acceptance template starts NOT-RUN. Collector release approval, Task 7 operational-control closure and ATO approval are separate decisions. Preserve all evidence outside Git.
+
+## Controlling Option B boundary
+
+[Option B read-only decision](python-sdk/cm11/OPTION-B-READ-ONLY-AUDIT.md) supersedes prior auditor group/permissions assumptions. Auditor Console-first existing access, separate authorized owner SDK evidence, no policy or directory changes. Optional bounded workload inventory is partial and returns 3 by design. Do not initiate any cloud, AD, identity, credential or scheduling changes.
