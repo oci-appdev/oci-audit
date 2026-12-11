@@ -1,0 +1,28 @@
+# CM11 V2 — Auditor test plan
+
+Status: proposed test plan; no tenancy policy, AD membership, role or federation change has been made.
+
+## Identity and access
+
+Confirm the actual on-prem AD group with the directory and OCI IAM owners. Record its exact group name/identifier, mapped OCI identity domain/group, federation rules, scope, reviewer, and test account. Do not assume any particular existing group name. Do not assign Administrators or an installer group. Use a dedicated test auditor and approved least-privilege read access. OCI access and Identity Domains directory access are separate boundaries; verify both and avoid broad identity-domain administrator roles.
+
+Review these generated read calls with the IAM owner and derive the minimal policy statements for the actual realm and service availability:
+
+| Surface | Operations |
+|---|---|
+| Scope and inherited policies | get_compartment, list_compartments, list_policies |
+| Classic IAM | list_users, list_groups, list_user_group_memberships, list_dynamic_groups |
+| Identity Domains | list_domains; SCIM list_users/list_groups |
+| Compute | list_instances, get_image |
+| OSMH | list_managed_instances, list_managed_instance_installed_packages, list_software_sources, list_managed_instance_groups, list_lifecycle_environments, list_scheduled_jobs |
+| OCIR | list_container_repositories, list_container_images |
+
+These are required evidence reads, not a deployable IAM policy. Validate permission mappings against Oracle IAM documentation, your identity domain configuration and approved SCCA policy catalog. Some reads are tenancy or domain-wide, including ancestors of workload targets. Review whether the auditor is allowed that visibility; if not, mark coverage incomplete and request a separately authorized evidence export.
+
+## Acceptance checklist
+
+1. Confirm federated test user signs in and resolves to only the expected auditor groups; retain approved group mapping evidence.
+2. Confirm permitted list/get operations across the approved region and scope; compare known objects with inventory, and record the exact run, commit and request IDs.
+3. Verify prohibited write permissions through policy review, a sandbox or authorized negative test plan. Do not attempt production changes merely to test denial.
+4. Exercise scope refusal, incorrect OCID, wrong approval value, denied API, empty successful API, and SCIM pagination. Confirm no workload calls/evidence on refusal, and exit 3 with structured gaps on failure.
+5. Reconcile authorized installers, approved software and restricted lists; obtain effective-access review, manual host/OKE evidence and ISSO/CCB sign-off.
