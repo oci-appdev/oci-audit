@@ -45,7 +45,7 @@ OUTPUTS = {
     "summary-out": "summary.txt",
 }
 COVERAGE = "compartment_ocid,compartment_name,service,assets_found,collection_status,collection_error".split(",")
-ERRORS = "compartment_ocid,compartment_name,service,status,http_status,service_code,opc_request_id,message".split(",")
+ERRORS = "compartment_ocid,compartment_name,service,status,http_status,service_code,request_id,message".split(",")
 
 
 def val(obj, *names):
@@ -303,8 +303,10 @@ class Collection:
                     continue
                 packages = self.read(target, mi, "list_managed_instance_installed_packages", mid,
                                      label="list_managed_instance_installed_packages:" + mid)
-                if packages is not None:
+                if packages is not None and all(name(pkg) and val(pkg, "version") for pkg in packages):
                     self.package_covered.add(mid)
+                    self.control(target, "OSMH-PACKAGE-INVENTORY", instance, "COLLECTED",
+                                 "Successful installed package list", count=len(packages))
                 for pkg in packages or []:
                     if not name(pkg) or not val(pkg, "version"):
                         self.ledger.failed(target, "package identity:" + mid, ValueError("Missing name/version"))
@@ -346,8 +348,6 @@ class Collection:
     def host_gaps(self):
         for target, instance in self.compute:
             if ident(instance) not in self.package_covered:
-                self.control(target, "OSMH-INVENTORY-COVERAGE", instance, "NOT-VERIFIED",
-                             "Exact Compute OCID not verified in successful OSMH package collection; obtain host inventory")
                 self.ledger.failed(target, "host package coverage:" + ident(instance),
                                    ValueError("Authoritative host inventory not verified"))
 
