@@ -74,6 +74,36 @@ class Tests(unittest.TestCase):
                                            [row, dict(row, principal_id="ocid1.group.two")])
         self.assertEqual(status, "GROUP-NOT-RESOLVED")
 
+
+    def test_quoted_policy_principal_resolution(self):
+        domain = dict(identity_system="OCI-IDENTITY-DOMAIN", principal_type="GROUP",
+                      principal_id="ocid1.group.domain", principal_name="SCCA-Admin/Ops-Admins",
+                      user_id="u1", collection_status="OK")
+        classic = dict(identity_system="OCI-CLASSIC", principal_type="GROUP",
+                       principal_id="ocid1.group.classic", principal_name="Administrators",
+                       user_id="u2", collection_status="OK")
+        rows = [domain, classic]
+        for principal, expected, row in [
+            ("'SCCA-Admin'/'Ops-Admins'", "SCCA-Admin/Ops-Admins", domain),
+            ('"SCCA-Admin"/"Ops-Admins"', "SCCA-Admin/Ops-Admins", domain),
+            ("SCCA-Admin/Ops-Admins", "SCCA-Admin/Ops-Admins", domain),
+            ("'SCCA-Admin/Ops-Admins'", "SCCA-Admin/Ops-Admins", domain),
+            ("'Administrators'", "Administrators", classic),
+            ('"Administrators"', "Administrators", classic),
+            ("id ocid1.group.domain", "id ocid1.group.domain", domain),
+            ("ID ocid1.group.classic", "id ocid1.group.classic", classic),
+        ]:
+            with self.subTest(principal=principal):
+                policy = r.split_policy("Allow group " + principal + " to manage osmh-family in tenancy")
+                self.assertIn("OS_PACKAGE_INSTALL", policy["candidate_capabilities"])
+                self.assertEqual(r.principal_names(policy["principal_name"]), [expected])
+                found, status = r.entitlement_members(policy["principal_type"], expected, rows)
+                self.assertEqual(found, [row])
+                self.assertEqual(status, "GROUP-MEMBERSHIP-RESOLVED")
+        self.assertEqual(r.principal_names("'Domain, East'/'Ops, Admins', group 'Administrators'"),
+                         ["Domain, East/Ops, Admins", "Administrators"])
+        self.assertEqual(r.principal_names("'Domain'/'Ops"), ["'Domain'/'Ops"])
+
     def test_candidate_only(self):
         self.assertIn("OS_PACKAGE_INSTALL", r.classify_capabilities("allow", "manage osmh-family"))
         self.assertIn("CONTAINER_IMAGE_PUBLISH", r.classify_capabilities("allow", "use repos"))
@@ -130,7 +160,7 @@ class Tests(unittest.TestCase):
         identity.list_domains = lambda compartment_id, **kw: NS(data=[domain] if compartment_id == CHILD else [])
         identity.list_policies = lambda compartment_id, **kw: NS(data=[
             NS(id="p1", name="parent", lifecycle_state="ACTIVE", statements=[
-                "Allow group Audit/Installers to manage osmh-family in tenancy"])
+                "Allow group 'Audit'/'Installers' to manage osmh-family in tenancy"])
             ] if compartment_id == ROOT else [])
         vm = NS(id="ocid1.instance.test", display_name="test-vm", image_id="ocid1.image.test", lifecycle_state="RUNNING")
         image = NS(id=vm.image_id, display_name="Oracle Linux", operating_system_version="9",
