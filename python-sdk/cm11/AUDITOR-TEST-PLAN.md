@@ -36,3 +36,5 @@ Validate GetBootVolume using inspect volumes in the approved source compartment;
 F07: use the nine-test federation-verification-template.csv record and verify the actual auditor's user-bound SDK authentication. F08 adds opt-in session-token authentication to CM11; validate actual signer identity independently using the F08 procedure. No administrative credential substitution.
 
 F08: [auditor RBAC verification](AUDITOR-RBAC-VERIFICATION.md) and `auditor-rbac-verification-template.csv` require actual user-bound signed SDK calls, all read surfaces and negative effective-access review. No production mutation tests. F09 is still blocked until F07/F08 acceptance.
+
+F09: follow [GOVCLOUD-ACCEPTANCE.md](GOVCLOUD-ACCEPTANCE.md) and `f09-acceptance-template.csv` for the exact release candidate, independent known-object inventory, live scope, evidence integrity, migration and sign-off. All 19 rows start NOT-RUN. Do not mark the live gate complete on the basis of documentation or mocks.
