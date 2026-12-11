@@ -104,5 +104,97 @@ class Tests(unittest.TestCase):
             self.assertEqual(list(Path(d).iterdir()), [])
 
 
+    def test_full_inventory_and_reconciliation(self):
+        import csv
+        def listing(rows):
+            return lambda *a, **kw: NS(data=rows)
+        def scim(rows):
+            def read(*a, **kw):
+                start = kw["start_index"]
+                page = rows[start-1:start]
+                return NS(data=NS(resources=page, total_results=len(rows),
+                                  start_index=start, items_per_page=1))
+            return read
+        user = NS(id="u1", ocid="ocid1.user.test", user_name="test-installer", active=True)
+        domain = NS(id="ocid1.domain.test", display_name="Audit", lifecycle_state="ACTIVE",
+                    url="https://identity.example.invalid")
+        domain_client = NS(list_users=scim([user, NS(id="u2", user_name="other", active=True)]),
+            list_groups=scim([NS(id="g1", ocid="ocid1.group.test", display_name="Installers",
+                                 members=[NS(value="u1")])]))
+        admin = NS(id="ocid1.user.admin", name="admin", lifecycle_state="ACTIVE")
+        identity = FakeIdentity()
+        identity.list_groups = listing([NS(id="ocid1.group.admin", name="Administrators")])
+        identity.list_users = listing([admin])
+        identity.list_user_group_memberships = listing([NS(user_id=admin.id)])
+        identity.list_dynamic_groups = listing([])
+        identity.list_domains = lambda compartment_id, **kw: NS(data=[domain] if compartment_id == CHILD else [])
+        identity.list_policies = lambda compartment_id, **kw: NS(data=[
+            NS(id="p1", name="parent", lifecycle_state="ACTIVE", statements=[
+                "Allow group Audit/Installers to manage osmh-family in tenancy"])
+            ] if compartment_id == ROOT else [])
+        vm = NS(id="ocid1.instance.test", display_name="test-vm", image_id="ocid1.image.test", lifecycle_state="RUNNING")
+        image = NS(id=vm.image_id, display_name="Oracle Linux", operating_system_version="9",
+                   operating_system="Oracle Linux", lifecycle_state="AVAILABLE")
+        core = NS(list_instances=listing([vm]), get_image=lambda *a, **kw: NS(data=image))
+        package = NS(name="telnet", version="1.0", architecture="x86_64",
+                     software_sources=[NS(id="source1", display_name="Approved Repo")])
+        mi = NS(list_managed_instances=listing([vm]), list_managed_instance_installed_packages=listing([package]))
+        empty = lambda method: NS(**{method: listing([])})
+        clients = {"IdentityClient": identity, "IdentityDomainsClient": domain_client,
+                   "ComputeClient": core, "ManagedInstanceClient": mi,
+                   "SoftwareSourceClient": empty("list_software_sources"),
+                   "ManagedInstanceGroupClient": empty("list_managed_instance_groups"),
+                   "LifecycleEnvironmentClient": empty("list_lifecycle_environments"),
+                   "ScheduledJobClient": empty("list_scheduled_jobs"),
+                   "ArtifactsClient": NS(list_container_repositories=listing([]), list_container_images=listing([]))}
+        def client(oci, context, ns, cls, **kwargs):
+            return clients[cls]
+        def read_rows(path):
+            with path.open(newline="", encoding="utf-8") as stream:
+                return list(csv.DictReader(stream))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            inputs = root / "inputs"
+            inputs.mkdir()
+            common = dict(approval_id="mock", approval_authority="mock", approved_by="mock",
+                          approval_date="2020-01-01", source_reference="mock")
+            m.raw_csv(inputs/"auth.csv", ",".join(r.AUTHORIZED_FIELDS), [
+                dict(common, entry_id="a1", principal_type="GROUP", principal_name="Audit/Installers",
+                     install_capability="ANY", scope="*", authorization_status="AUTHORIZED",
+                     manager="mock", technical_control="mock", request_process="mock"),
+                dict(common, entry_id="a2", principal_type="GROUP", principal_name="Administrators",
+                     install_capability="ANY", scope="*", authorization_status="AUTHORIZED",
+                     manager="mock", technical_control="mock", request_process="mock")])
+            m.raw_csv(inputs/"approved.csv", ",".join(r.APPROVED_FIELDS), [
+                dict(common, entry_id="s1", software_type="ANY", name_pattern="*",
+                     approval_status="APPROVED", business_function="mock", justification="mock")])
+            m.raw_csv(inputs/"restricted.csv", ",".join(r.RESTRICTED_FIELDS), [
+                dict(entry_id="r1", software_type="OS_PACKAGE", name_pattern="telnet",
+                     category="PROHIBITED", authority="mock", provided_by="mock",
+                     source_reference="mock", effective_date="2020-01-01", restriction="test only")])
+            args = ["-r", "us-langley-1", "-c", CHILD, "--non-interactive", "--confirm-scope-ocid", CHILD,
+                    "--approve-scan", "YES", "-o", str(root/"evidence"),
+                    "-u", str(inputs/"auth.csv"), "-a", str(inputs/"approved.csv"),
+                    "-x", str(inputs/"restricted.csv")]
+            with patch.object(m, "build_auth_context", return_value=NS(tenancy_id=ROOT, auth_label="MOCK", profile="DEFAULT")), \
+                 patch.object(m, "build_client", side_effect=client):
+                self.assertEqual(m.main(args, fake_oci()), 0)
+                evidence = next((root/"evidence").iterdir())
+                rows = read_rows(evidence/"software_reconciliation.csv")
+                self.assertEqual(len(rows), 2)
+                telnet = next(x for x in rows if x["software_name"] == "telnet")
+                self.assertEqual(telnet["repository_or_publisher"], "Approved Repo")
+                self.assertEqual(telnet["review_result"], "PROHIBITED-SOFTWARE")
+                members = read_rows(evidence/"installer_entitlements.csv")
+                self.assertTrue(any(x["user_id"] == user.ocid and x["authorization_status"] == "AUTHORIZED" for x in members))
+                self.assertEqual(read_rows(evidence/"collection_errors.csv"), [])
+                package.software_sources = []
+                self.assertEqual(m.main(args, fake_oci()), 3)
+                latest = sorted((root/"evidence").iterdir())[-1]
+                telnet = next(x for x in read_rows(latest/"software_reconciliation.csv") if x["software_name"] == "telnet")
+                self.assertEqual(telnet["approval_status"], "UNKNOWN-PROVENANCE")
+                self.assertEqual(telnet["review_result"], "PROHIBITED-SOFTWARE")
+
+
 if __name__ == "__main__":
     unittest.main()
