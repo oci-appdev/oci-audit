@@ -32,3 +32,5 @@ References:
 - https://docs.oracle.com/en-us/iaas/Content/Identity/policieshow/Verbs.htm
 
 Record exact AD group ID, identity provider, OCI domain/group OCID, signed mapping approval, effective access review, positive list/get evidence, and independently reviewed negative write-access evidence. Do not attempt production mutation to test denial. Keep these records out of public Git.
+
+F05: verify the auditor's approved Identity Domains directory read access to SCIM `list_dynamic_resource_groups` in every in-scope domain. Classic `inspect dynamic-groups` does not by itself establish this access. F04 records launch-source metadata from the Compute instance and retains failed image reads; no additional boot-volume API read or privilege is introduced.
