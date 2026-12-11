@@ -56,3 +56,40 @@ for model, fields in [
     for field in fields:
         assert hasattr(model, field), (model.__name__, field)
 print(f"PASS: CM11 V2 exact SDK client-method and selected model fields, oci {oci.__version__}")
+
+
+# Exercise the actual pinned SDK signer and client constructors with synthetic
+# credentials only. No network request, credential acquisition, or live OCI call.
+import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    key_path = root / "test.pem"
+    token_path = root / "test.token"
+    config_path = root / "config"
+    key_path.write_bytes(rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    token_path.write_text("synthetic-offline-test-token")
+    key_path.chmod(0o600)
+    token_path.chmod(0o600)
+    config_path.write_text(
+        "[AUDITOR_TEST]\ntenancy=ocid1.tenancy.oc1..synthetic\n"
+        "region=us-langley-1\nkey_file=" + str(key_path) +
+        "\nsecurity_token_file=" + str(token_path) + "\n")
+    args = SimpleNamespace(auth="security-token", profile="AUDITOR_TEST",
+                           config_file=str(config_path), region="us-langley-1")
+    with patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected network call")):
+        ctx = module.build_auth_context(oci, args)
+        assert ctx.config == {"region": args.region}
+        assert isinstance(ctx.signer, oci.auth.signers.SecurityTokenSigner)
+        assert ctx.auth_label == "SECURITY-TOKEN"
+        identity = module.build_client(oci, ctx, "identity", "IdentityClient")
+        domain = module.build_client(oci, ctx, "identity_domains", "IdentityDomainsClient",
+                                     service_endpoint="https://example.invalid")
+        assert identity.base_client.signer is ctx.signer
+        assert domain.base_client.signer is ctx.signer
+print("PASS: actual pinned SDK session signer and standard/domain client construction (offline synthetic credentials)")
