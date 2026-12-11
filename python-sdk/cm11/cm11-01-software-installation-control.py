@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import io
+from datetime import date
 import json
 import os
 import sys
@@ -25,7 +28,7 @@ import cm11_reconcile as reconcile
 METHODS = {
     "get_compartment", "list_compartments", "list_policies", "list_groups",
     "list_users", "list_user_group_memberships", "list_dynamic_groups",
-    "list_domains", "list_dynamic_resource_groups", "list_instances", "get_image", "list_managed_instances",
+    "list_domains", "list_dynamic_resource_groups", "list_instances", "get_image", "get_boot_volume", "list_managed_instances",
     "list_managed_instance_installed_packages", "list_software_sources",
     "list_managed_instance_groups", "list_lifecycle_environments",
     "list_scheduled_jobs", "list_container_repositories", "list_container_images",
@@ -46,6 +49,42 @@ OUTPUTS = {
 }
 COVERAGE = "compartment_ocid,compartment_name,service,assets_found,collection_status,collection_error".split(",")
 ERRORS = "compartment_ocid,compartment_name,service,status,http_status,service_code,request_id,message".split(",")
+
+
+DISPOSITION_FIELDS = ("tenancy_ocid,region,instance_ocid,image_ocid,disposition,"
+                      "image_owner,reviewer,approval_id,approval_date,expiration_date,evidence_reference").split(",")
+DISPOSITION_OUTPUT = DISPOSITION_FIELDS + ["http_status", "service_code", "request_id", "message"]
+
+def load_dispositions(path, tenancy, region):
+    if not path:
+        return {}, ""
+    data = Path(path).expanduser().read_bytes()
+    reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
+    if reader.fieldnames != DISPOSITION_FIELDS:
+        raise ValueError("Image dispositions require exact template headers")
+    result = {}
+    today = utc_now().date()
+    for row in reader:
+        if None in row or any(not isinstance(row.get(key), str) or not row[key].strip() for key in DISPOSITION_FIELDS):
+            raise ValueError("Image disposition contains missing or extra fields")
+        row = {key: value.strip() for key, value in row.items()}
+        if row["tenancy_ocid"] != tenancy or row["region"] != region:
+            raise ValueError("Image disposition tenancy/region mismatch")
+        if not row["instance_ocid"].startswith("ocid1.instance.") or not row["image_ocid"].startswith("ocid1.image."):
+            raise ValueError("Image disposition requires exact instance/image OCIDs")
+        if row["disposition"] != "CONFIRMED-DELETED" or row["image_owner"].casefold() == row["reviewer"].casefold():
+            raise ValueError("Image deletion requires owner and independent reviewer")
+        approved = date.fromisoformat(row["approval_date"])
+        expires = date.fromisoformat(row["expiration_date"])
+        if not approved <= today <= expires:
+            raise ValueError("Image disposition is not current")
+        key = (row["instance_ocid"], row["image_ocid"])
+        if key in result:
+            raise ValueError("Duplicate image disposition")
+        result[key] = row
+    if not result:
+        raise ValueError("Image disposition file has no approvals")
+    return result, hashlib.sha256(data).hexdigest()
 
 
 def val(obj, *names):
@@ -125,6 +164,8 @@ class Collection:
         self.package_covered = set()
         self.review_gaps = []
         self.terminated_skipped = 0
+        self.image_dispositions = {}
+        self.applied_dispositions = []
 
     def gap(self, target, code, obj, note, detail=""):
         self.review_gaps.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
@@ -294,7 +335,7 @@ class Collection:
             resource_type=kind, resource_id=ident(resource), resource_name=name(resource),
             software_type=stype, **fields))
 
-    def compute_source(self, target, core, instance):
+    def compute_source(self, target, core, instance, block=None):
         lifecycle = str(val(instance, "lifecycle_state"))
         if lifecycle in {"TERMINATING", "TERMINATED"}:
             self.terminated_skipped += 1
@@ -312,17 +353,33 @@ class Collection:
         legacy_image = str(val(instance, "image_id"))
         image_id = source_image or legacy_image
         if source_type == "bootVolume":
+            image_id = ""
+            if boot_id:
+                block = block or self.client(target, "core", "BlockstorageClient")
+                if block:
+                    try:
+                        volume = sdk_get(self.oci, block, "get_boot_volume", METHODS, boot_id).data
+                        if ident(volume) != boot_id:
+                            raise ValueError("Boot volume response identity mismatch")
+                        image_id = str(val(volume, "image_id"))
+                        if image_id and not image_id.startswith("ocid1.image."):
+                            raise ValueError("Invalid boot-volume image OCID")
+                        self.ledger.ok(target, "get_boot_volume:" + ident(instance), 1)
+                    except Exception as exc:
+                        self.ledger.failed(target, "get_boot_volume:" + ident(instance), exc)
+                        image_id = ""
             self.control(target, "COMPUTE-LAUNCH-SOURCE", instance, lifecycle,
-                         "Boot-volume launch source does not prove original or currently installed software",
-                         source_type=source_type, boot_volume_id=boot_id)
-            self.gap(target, "BOOT-VOLUME-PROVENANCE", instance,
-                     "Obtain approved boot-volume lineage and current host inventory", boot_id)
-            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
-                          software_name="UNKNOWN-BOOT-VOLUME-PROVENANCE", source_or_image_id=boot_id,
-                          management_status=lifecycle, collection_status="REVIEW-REQUIRED",
-                          collection_error="Boot-volume source recorded; image provenance not established")
-            return
-        if not image_id or (source_type and source_type != "image"):
+                         "Boot-volume launch lineage is not proof of current installed software",
+                         source_type=source_type, boot_volume_id=boot_id, image_id=image_id)
+            if not image_id:
+                self.gap(target, "BOOT-VOLUME-PROVENANCE", instance,
+                         "Obtain approved boot-volume lineage and current host inventory", boot_id)
+                self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                              software_name="UNKNOWN-BOOT-VOLUME-PROVENANCE", source_or_image_id=boot_id,
+                              management_status=lifecycle, collection_status="REVIEW-REQUIRED",
+                              collection_error="Boot-volume source recorded; image provenance not established")
+                return
+        if not image_id or (source_type and source_type not in {"image", "bootVolume"}):
             self.gap(target, "UNKNOWN-COMPUTE-SOURCE", instance,
                      "Obtain launch-source and current host evidence", source_type)
             self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
@@ -331,7 +388,8 @@ class Collection:
             return
         try:
             image = sdk_get(self.oci, core, "get_image", METHODS, image_id).data
-            required(ident(image), "image identity")
+            if ident(image) != image_id:
+                raise ValueError("Image response identity mismatch")
             self.ledger.ok(target, "get_image:" + ident(instance), 1)
             self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
                 software_name=name(image), software_version=val(image, "operating_system_version"),
@@ -340,7 +398,24 @@ class Collection:
             self.control(target, "COMPUTE-IMAGE-PINNING", instance, lifecycle,
                          "Boot image is not proof of currently installed software", image_id=image_id)
         except Exception as exc:
-            # A 404 can mean unauthorized or not found. Never infer deletion from it.
+            # A 404 is ambiguous. Only a current exact approved deletion
+            # disposition can reclassify it; preserve original response evidence.
+            record = error_record(exc)
+            disposition = self.image_dispositions.get((ident(instance), image_id))
+            if (disposition and str(record.get("http_status")) == "404"
+                    and record.get("service_code") in {"NotAuthorizedOrNotFound", "NotFound"}):
+                self.applied_dispositions.append({**disposition, **{key: record.get(key, "") for key in
+                    ("http_status", "service_code", "request_id", "message")}})
+                self.ledger.coverage.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
+                    service="get_image:" + ident(instance), assets_found="UNKNOWN",
+                    collection_status="REVIEW-REQUIRED", collection_error="Owner/reviewer deletion disposition; original response retained"))
+                self.gap(target, "IMAGE-DELETION-DISPOSITIONED", instance,
+                         "Review approved deletion evidence and current host inventory", image_id + "; " + disposition["approval_id"])
+                self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                              software_name="UNKNOWN-DELETED-IMAGE-PROVENANCE", source_or_image_id=image_id,
+                              management_status=lifecycle, collection_status="REVIEW-REQUIRED",
+                              collection_error="Owner/reviewer disposition; not an approved image")
+                return
             self.ledger.failed(target, "get_image:" + ident(instance), exc)
             self.gap(target, "IMAGE-LOOKUP-UNRESOLVED", instance,
                      "Confirm image deletion or read permission with image owner; retain launch image OCID", image_id)
@@ -438,6 +513,7 @@ def main(argv=None, oci_module=None):
     p.add_argument("-u", "--authorized-input", default="")
     p.add_argument("-a", "--approved-input", default="")
     p.add_argument("-x", "--restricted-input", default="")
+    p.add_argument("--image-dispositions", default="", help="Approved image-deletion disposition CSV; optional")
     args = p.parse_args(argv)
     if args.selfcheck:
         if not selfcheck_allowlist(METHODS, "CM11 V2"):
@@ -465,6 +541,7 @@ def main(argv=None, oci_module=None):
         oci = oci_module or load_oci()
         context = build_auth_context(oci, args)
         identity = build_client(oci, context, "identity", "IdentityClient")
+        dispositions, disposition_hash = load_dispositions(args.image_dispositions, context.tenancy_id, args.region)
         catalog, parents = discover(oci, identity, context.tenancy_id)
         selected, targets, confirmed = resolve_scope(args, catalog)
         if not confirmed and not args.non_interactive:
@@ -474,13 +551,15 @@ def main(argv=None, oci_module=None):
         out = Path(args.output_dir).expanduser().resolve() / ("cm11-v2-" + stamp)
         print_scan_plan("CM11 V2", "CM11-01-SDK", "CM-11 / CM-11(1)", args, context, selected,
                         targets, METHODS, [str(out / f) for f in list(OUTPUTS.values()) +
-                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "scan_plan.json"]],
+                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "image_dispositions_applied.csv", "scan_plan.json"]],
                         "Restricted identity, policies and software data; no credential material; never commit live evidence.")
         print("GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
         for item in catalog:
             print("  ", item.name, item.ocid)
         print("Ancestor policy boundary:", [item.ocid for item in policy_scopes])
         print("Input paths:", inputs, "Inventory only:", args.inventory_only)
+        print("Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
+        print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "rows:", len(dispositions))
         require_final_approval(args, targets)
     except (Exception, KeyboardInterrupt) as exc:
         print("CM11 startup/refusal:", error_record(exc)["message"], file=sys.stderr)
@@ -492,8 +571,11 @@ def main(argv=None, oci_module=None):
             "auth": context.auth_label, "profile": context.profile,
             "selected": selected.ocid, "workloads": [x.ocid for x in targets],
             "identity_scope": [x.ocid for x in catalog], "policy_scope": [x.ocid for x in policy_scopes],
-            "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(METHODS)}, indent=2))
+            "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(METHODS),
+            "image_disposition_path": args.image_dispositions, "image_disposition_sha256": disposition_hash,
+            "image_disposition_count": len(dispositions)}, indent=2))
         c = Collection(oci, context, identity)
+        c.image_dispositions = dispositions
         c.identities(catalog)
         c.policies(policy_scopes)
         for target in targets:
@@ -506,6 +588,7 @@ def main(argv=None, oci_module=None):
         write_csv(str(out / "review_gaps.csv"),
                   ["compartment_ocid", "compartment_name", "gap_code", "resource_id", "resource_name", "detail", "required_evidence"],
                   c.review_gaps)
+        write_csv(str(out / "image_dispositions_applied.csv"), DISPOSITION_OUTPUT, c.applied_dispositions)
         with tempfile.TemporaryDirectory(prefix="cm11-raw-", dir=out) as work:
             recon_args = []
             for key, fields in FIELDS.items():
@@ -525,7 +608,7 @@ def main(argv=None, oci_module=None):
         from collections import Counter
         counts = Counter(row["gap_code"] for row in c.review_gaps)
         summary.update({"review_gaps": len(c.review_gaps), "terminated_skipped": c.terminated_skipped,
-                        "collection_errors": len(c.ledger.errors),
+                        "collection_errors": len(c.ledger.errors), "image_dispositions_applied": len(c.applied_dispositions),
                         "collection_result": "INCOMPLETE" if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else "COMPLETE",
                         "control_result": "REVIEW-REQUIRED"})
         summary.update({"gap_" + key.lower().replace("-", "_"): count for key, count in sorted(counts.items())})
