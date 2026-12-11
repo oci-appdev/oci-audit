@@ -24,6 +24,7 @@ checks = [
     (oci.identity.IdentityClient, "list_domains", ["compartment_id"]),
     (oci.identity_domains.IdentityDomainsClient, "list_users", []),
     (oci.identity_domains.IdentityDomainsClient, "list_groups", []),
+    (oci.identity_domains.IdentityDomainsClient, "list_dynamic_resource_groups", []),
     (oci.core.ComputeClient, "list_instances", ["compartment_id"]),
     (oci.core.ComputeClient, "get_image", ["image_id"]),
     (oci.os_management_hub.ManagedInstanceClient, "list_managed_instances", []),
@@ -44,6 +45,10 @@ for model, fields in [
     (oci.os_management_hub.models.InstalledPackageSummary, ["software_sources", "name", "version"]),
     (oci.os_management_hub.models.SoftwareSourceDetails, ["display_name"]),
     (oci.identity_domains.models.Group, ["id", "display_name", "members"]),
+    (oci.identity_domains.models.DynamicResourceGroup, ["id", "ocid", "display_name", "matching_rule"]),
+    (oci.core.models.Instance, ["source_details", "image_id", "lifecycle_state"]),
+    (oci.core.models.InstanceSourceViaBootVolumeDetails, ["boot_volume_id", "source_type"]),
+    (oci.core.models.InstanceSourceViaImageDetails, ["image_id", "source_type"]),
     (oci.identity_domains.models.User, ["id", "user_name", "active", "groups"]),
 ]:
     for field in fields:
