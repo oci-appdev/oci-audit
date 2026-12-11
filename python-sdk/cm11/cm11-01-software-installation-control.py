@@ -57,12 +57,12 @@ DISPOSITION_OUTPUT = DISPOSITION_FIELDS + ["http_status", "service_code", "reque
 
 def load_dispositions(path, tenancy, region):
     if not path:
-        return {}, ""
+        return {}, "", []
     data = Path(path).expanduser().read_bytes()
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
     if reader.fieldnames != DISPOSITION_FIELDS:
         raise ValueError("Image dispositions require exact template headers")
-    result = {}
+    result, rejected, seen = {}, [], set()
     today = utc_now().date()
     for row in reader:
         if None in row or any(not isinstance(row.get(key), str) or not row[key].strip() for key in DISPOSITION_FIELDS):
@@ -76,15 +76,17 @@ def load_dispositions(path, tenancy, region):
             raise ValueError("Image deletion requires owner and independent reviewer")
         approved = date.fromisoformat(row["approval_date"])
         expires = date.fromisoformat(row["expiration_date"])
-        if not approved <= today <= expires:
-            raise ValueError("Image disposition is not current")
+        if expires < approved:
+            raise ValueError("Image disposition date range is inverted")
         key = (row["instance_ocid"], row["image_ocid"])
-        if key in result:
+        if key in seen:
             raise ValueError("Duplicate image disposition")
+        seen.add(key)
+        if not approved <= today <= expires:
+            rejected.append({**row, "reason": "NOT-YET-VALID" if approved > today else "EXPIRED"})
+            continue
         result[key] = row
-    if not result:
-        raise ValueError("Image disposition file has no approvals")
-    return result, hashlib.sha256(data).hexdigest()
+    return result, hashlib.sha256(data).hexdigest(), rejected
 
 
 def val(obj, *names):
@@ -141,6 +143,29 @@ def discover(oci, identity, tenancy):
     return catalog, parents
 
 
+def discover_scca(oci, identity, root_id):
+    # Read only the explicitly approved SCCA subtree, never the tenancy root.
+    root = sdk_get(oci, identity, "get_compartment", METHODS, root_id).data
+    if ident(root) != root_id or name(root) != "SCCA" or val(root, "lifecycle_state") != "ACTIVE":
+        raise ValueError("Approved SCCA root identity/name/lifecycle did not match")
+    catalog = [ScopeItem(root_id, "SCCA", "COMPARTMENT")]
+    seen = {root_id}
+    cursor = 0
+    while cursor < len(catalog):
+        parent = catalog[cursor]
+        cursor += 1
+        for item in strict_list(oci, identity, "list_compartments", parent.ocid,
+                                access_level="ACCESSIBLE", lifecycle_state="ACTIVE"):
+            oid = required(ident(item), "compartment OCID")
+            if (not oid.startswith("ocid1.compartment.") or oid in seen
+                    or val(item, "compartment_id") != parent.ocid
+                    or val(item, "lifecycle_state") != "ACTIVE"):
+                raise ValueError("Unexpected, duplicate or non-child SCCA compartment")
+            seen.add(oid)
+            catalog.append(ScopeItem(oid, required(name(item), "compartment name"), "COMPARTMENT"))
+    return catalog
+
+
 def ancestors(catalog, parents, targets):
     by_id = {x.ocid: x for x in catalog}
     ids = {catalog[0].ocid}
@@ -156,7 +181,7 @@ def ancestors(catalog, parents, targets):
 
 
 class Collection:
-    def __init__(self, oci, context, identity):
+    def __init__(self, oci, context, identity, workload_only=False):
         self.oci, self.context, self.identity = oci, context, identity
         self.ledger = Ledger()
         self.rows = {k: [] for k in FIELDS}
@@ -166,11 +191,20 @@ class Collection:
         self.terminated_skipped = 0
         self.image_dispositions = {}
         self.applied_dispositions = []
+        self.workload_only = workload_only
 
     def gap(self, target, code, obj, note, detail=""):
         self.review_gaps.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
             gap_code=code, resource_id=ident(obj), resource_name=name(obj), detail=detail,
             required_evidence=note))
+
+    def deferred(self, target, service, reason):
+        self.ledger.coverage.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
+            service=service, assets_found="UNKNOWN", collection_status="DEFERRED-OWNER-EVIDENCE",
+            collection_error=reason))
+        self.review_gaps.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
+            gap_code="OPTION-B-OWNER-EVIDENCE-REQUIRED", resource_id=target.ocid,
+            resource_name=target.name, detail=service, required_evidence=reason))
 
     def read(self, target, client, method, *args, scim=False, label=None, **kwargs):
         service = label or method
@@ -352,6 +386,20 @@ class Collection:
         source_image = str(val(source, "image_id"))
         legacy_image = str(val(instance, "image_id"))
         image_id = source_image or legacy_image
+        if self.workload_only:
+            # Referenced source compartment is not established from its OCID.
+            # Do not probe even an apparently accessible external source.
+            source_id = boot_id if source_type == "bootVolume" else image_id
+            self.control(target, "COMPUTE-LAUNCH-SOURCE", instance, lifecycle,
+                         "Source reference only; owner supplies lineage metadata",
+                         source_type=source_type, boot_volume_id=boot_id, image_id=image_id)
+            self.gap(target, "OPTION-B-SOURCE-METADATA-DEFERRED", instance,
+                     "Obtain existing-authorized owner image/volume metadata", source_id)
+            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                          software_name="OWNER-EVIDENCE-REQUIRED", source_or_image_id=source_id,
+                          management_status=lifecycle, collection_status="REVIEW-REQUIRED",
+                          collection_error="Source metadata lookup deferred to authorized owner")
+            return
         if source_type == "bootVolume":
             image_id = ""
             if boot_id:
@@ -439,6 +487,10 @@ class Collection:
                 if not mid:
                     self.ledger.failed(target, "OSMH managed instance identity", ValueError("Missing ID"))
                     continue
+                if self.workload_only:
+                    self.deferred(target, "list_managed_instance_installed_packages:" + mid,
+                                  "Existing authorized owner supplies installed-package inventory")
+                    continue
                 packages = self.read(target, mi, "list_managed_instance_installed_packages", mid,
                                      label="list_managed_instance_installed_packages:" + mid)
                 if packages is not None and all(name(pkg) and val(pkg, "version") for pkg in packages):
@@ -514,6 +566,8 @@ def main(argv=None, oci_module=None):
     p.add_argument("-a", "--approved-input", default="")
     p.add_argument("-x", "--restricted-input", default="")
     p.add_argument("--image-dispositions", default="", help="Approved image-deletion disposition CSV; optional")
+    p.add_argument("--option-b-workload-only", action="store_true", help="Partial SCCA workload inventory; no global IAM, packages or source lookups")
+    p.add_argument("--scca-root-ocid", default="", help="Approved exact SCCA root compartment OCID")
     p.add_argument("--expected-auditor-ocid", default="", help="Expected user OCID for witnessed security-token auditor run (not proof of signer identity)")
     args = p.parse_args(argv)
     if args.selfcheck:
@@ -523,7 +577,16 @@ def main(argv=None, oci_module=None):
         return 0
     try:
         validate_argument_combination(args)
+        if args.option_b_workload_only:
+            if (not args.inventory_only or not args.compartment_id or args.compartment_names
+                    or not args.scca_root_ocid.startswith("ocid1.compartment.")
+                    or args.image_dispositions or args.select_scope):
+                raise ValueError("Option B requires inventory-only, explicit -c and approved --scca-root-ocid; no dispositions")
+        elif args.scca_root_ocid:
+            raise ValueError("--scca-root-ocid requires --option-b-workload-only")
         if args.auth == "security-token":
+            if not args.option_b_workload_only:
+                raise ValueError("Auditor session-token mode requires --option-b-workload-only")
             if args.profile == "DEFAULT":
                 raise ValueError("Security-token audit requires a dedicated named session profile (-p)")
             if not args.expected_auditor_ocid.startswith("ocid1.user.") or any(ch.isspace() for ch in args.expected_auditor_ocid):
@@ -549,25 +612,31 @@ def main(argv=None, oci_module=None):
         oci = oci_module or load_oci()
         context = build_auth_context(oci, args)
         identity = build_client(oci, context, "identity", "IdentityClient")
-        dispositions, disposition_hash = load_dispositions(args.image_dispositions, context.tenancy_id, args.region)
-        catalog, parents = discover(oci, identity, context.tenancy_id)
+        dispositions, disposition_hash, rejected_dispositions = load_dispositions(args.image_dispositions, context.tenancy_id, args.region)
+        if args.option_b_workload_only:
+            catalog = discover_scca(oci, identity, args.scca_root_ocid)
+            parents = {}
+        else:
+            catalog, parents = discover(oci, identity, context.tenancy_id)
         selected, targets, confirmed = resolve_scope(args, catalog)
         if not confirmed and not args.non_interactive:
             confirm_targets_interactively(targets)
-        policy_scopes = ancestors(catalog, parents, targets)
+        policy_scopes = [] if args.option_b_workload_only else ancestors(catalog, parents, targets)
+        identity_scopes = [] if args.option_b_workload_only else catalog
+        planned_methods = METHODS - {"list_policies", "list_groups", "list_users", "list_user_group_memberships", "list_dynamic_groups", "list_domains", "list_dynamic_resource_groups", "get_image", "get_boot_volume", "list_managed_instance_installed_packages"} if args.option_b_workload_only else METHODS
         stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
         out = Path(args.output_dir).expanduser().resolve() / ("cm11-v2-" + stamp)
         print_scan_plan("CM11 V2", "CM11-01-SDK", "CM-11 / CM-11(1)", args, context, selected,
-                        targets, METHODS, [str(out / f) for f in list(OUTPUTS.values()) +
-                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "image_dispositions_applied.csv", "scan_plan.json"]],
+                        targets, planned_methods, [str(out / f) for f in list(OUTPUTS.values()) +
+                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "image_dispositions_applied.csv", "image_dispositions_not_applied.csv", "scan_plan.json"]],
                         "Restricted identity, policies and software data; no credential material; never commit live evidence.")
-        print("GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
-        for item in catalog:
+        print("Option B partial workload only; no IAM/directory collection." if args.option_b_workload_only else "GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
+        for item in identity_scopes:
             print("  ", item.name, item.ocid)
         print("Ancestor policy boundary:", [item.ocid for item in policy_scopes])
         print("Input paths:", inputs, "Inventory only:", args.inventory_only)
-        print("Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
-        print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "rows:", len(dispositions))
+        print("Source metadata and installed packages deferred to existing authorized owner." if args.option_b_workload_only else "Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
+        print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "current rows:", len(dispositions), "date-ineligible rows:", len(rejected_dispositions))
         if args.auth == "security-token":
             print("Expected auditor OCID (operator-declared, not authenticated identity):", args.expected_auditor_ocid)
             print("Independent OCI Audit principal verification is required for F08 acceptance.")
@@ -583,14 +652,21 @@ def main(argv=None, oci_module=None):
             "expected_auditor_ocid": args.expected_auditor_ocid,
             "auditor_identity_verification": "PENDING-INDEPENDENT-REVIEW" if args.auth == "security-token" else "NOT-REQUESTED",
             "selected": selected.ocid, "workloads": [x.ocid for x in targets],
-            "identity_scope": [x.ocid for x in catalog], "policy_scope": [x.ocid for x in policy_scopes],
-            "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(METHODS),
+            "identity_scope": [x.ocid for x in identity_scopes], "policy_scope": [x.ocid for x in policy_scopes],
+            "collection_mode": "OPTION-B-WORKLOAD-ONLY" if args.option_b_workload_only else "FULL-OWNER-AUDIT",
+            "scca_root_ocid": args.scca_root_ocid, "discovery_scope": [x.ocid for x in catalog],
+            "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(planned_methods),
             "image_disposition_path": args.image_dispositions, "image_disposition_sha256": disposition_hash,
-            "image_disposition_count": len(dispositions)}, indent=2))
-        c = Collection(oci, context, identity)
+            "image_disposition_count": len(dispositions), "image_disposition_date_ineligible": len(rejected_dispositions)}, indent=2))
+        c = Collection(oci, context, identity, workload_only=args.option_b_workload_only)
         c.image_dispositions = dispositions
-        c.identities(catalog)
-        c.policies(policy_scopes)
+        if args.option_b_workload_only:
+            for target in targets:
+                for service in ("identity_membership", "ancestor_policies", "image_volume_metadata", "installed_packages"):
+                    c.deferred(target, service, "Separate evidence from an already authorized owner; no new grant")
+        else:
+            c.identities(catalog)
+            c.policies(policy_scopes)
         for target in targets:
             c.workloads(target)
         c.host_gaps()
@@ -602,6 +678,7 @@ def main(argv=None, oci_module=None):
                   ["compartment_ocid", "compartment_name", "gap_code", "resource_id", "resource_name", "detail", "required_evidence"],
                   c.review_gaps)
         write_csv(str(out / "image_dispositions_applied.csv"), DISPOSITION_OUTPUT, c.applied_dispositions)
+        write_csv(str(out / "image_dispositions_not_applied.csv"), DISPOSITION_FIELDS + ["reason"], rejected_dispositions)
         with tempfile.TemporaryDirectory(prefix="cm11-raw-", dir=out) as work:
             recon_args = []
             for key, fields in FIELDS.items():
@@ -622,12 +699,13 @@ def main(argv=None, oci_module=None):
         counts = Counter(row["gap_code"] for row in c.review_gaps)
         summary.update({"review_gaps": len(c.review_gaps), "terminated_skipped": c.terminated_skipped,
                         "collection_errors": len(c.ledger.errors), "image_dispositions_applied": len(c.applied_dispositions),
-                        "collection_result": "INCOMPLETE" if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else "COMPLETE",
+                        "image_disposition_date_ineligible": len(rejected_dispositions),
+                        "collection_result": "INCOMPLETE" if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else "PARTIAL-OWNER-EVIDENCE-REQUIRED" if args.option_b_workload_only else "COMPLETE",
                         "control_result": "REVIEW-REQUIRED"})
         summary.update({"gap_" + key.lower().replace("-", "_"): count for key, count in sorted(counts.items())})
         write_private_text(str(out / "summary.txt"), "".join(f"{key}={value}\n" for key, value in summary.items()))
         print("Evidence:", out, "\nCollection only; manual control evidence and reviewer approval required.")
-        return 3 if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else 0
+        return 3 if args.option_b_workload_only or c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else 0
     except Exception as exc:
         print("CM11 collection incomplete:", error_record(exc)["message"], file=sys.stderr)
         return 3
