@@ -182,6 +182,9 @@ class Collection:
                 else:
                     self.member("OCI-CLASSIC", gid, gname, user_map[uid], detail="DIRECT")
         for group in self.read(root, self.identity, "list_dynamic_groups", root.ocid) or []:
+            if not ident(group) or not name(group):
+                self.ledger.failed(root, "dynamic group identity", ValueError("Missing ID/name"))
+                continue
             self.member("OCI-CLASSIC", ident(group), name(group), kind="DYNAMIC_GROUP",
                         detail=str(val(group, "matching_rule")))
         seen = set()
@@ -196,6 +199,9 @@ class Collection:
                 seen.add(did)
                 self.control(target, "IDENTITY-DOMAIN", domain, str(val(domain, "lifecycle_state")),
                              "Domain directory evidence; on-prem AD mapping requires separate validation")
+                if not val(domain, "lifecycle_state"):
+                    self.ledger.failed(target, "domain lifecycle", ValueError("Missing domain lifecycle state"))
+                    continue
                 if val(domain, "lifecycle_state") != "ACTIVE":
                     continue
                 ds = ScopeItem(did, dname, "IDENTITY-DOMAIN")
@@ -239,6 +245,9 @@ class Collection:
     def policies(self, scopes):
         for target in scopes:
             for p in self.read(target, self.identity, "list_policies", target.ocid) or []:
+                if not val(p, "lifecycle_state"):
+                    self.ledger.failed(target, "policy lifecycle", ValueError("Missing policy lifecycle state"))
+                    continue
                 if val(p, "lifecycle_state") != "ACTIVE":
                     continue
                 statements = getattr(p, "statements", None)
@@ -297,6 +306,7 @@ class Collection:
                 mid = ident(instance)
                 self.control(target, "OSMH-MANAGED-INSTANCE", instance, str(val(instance, "status", "lifecycle_state")),
                              "Enrollment is not proof of host access enforcement", os_family=val(instance, "os_family"),
+                             software_source_ids=val(instance, "software_source_ids"),
                              architecture=val(instance, "arch_type", "architecture_type"), location=val(instance, "location"))
                 if not mid:
                     self.ledger.failed(target, "OSMH managed instance identity", ValueError("Missing ID"))
@@ -308,12 +318,15 @@ class Collection:
                     self.control(target, "OSMH-PACKAGE-INVENTORY", instance, "COLLECTED",
                                  "Successful installed package list", count=len(packages))
                 for pkg in packages or []:
+                    if not any(name(s) for s in (val(pkg, "software_sources") or [])):
+                        self.ledger.failed(target, "package provenance:" + mid, ValueError("Package source not exposed; review required"))
                     if not name(pkg) or not val(pkg, "version"):
                         self.ledger.failed(target, "package identity:" + mid, ValueError("Missing name/version"))
                         continue
                     self.software(target, "OSMHManagedInstance", instance, "OS_PACKAGE", software_name=name(pkg),
                         software_version=val(pkg, "version"), architecture=val(pkg, "architecture", "arch_type"),
-                        repository_or_publisher=val(pkg, "software_source_name", "vendor"),
+                        repository_or_publisher=";".join(sorted({name(s) for s in (val(pkg, "software_sources") or []) if name(s)})) or "UNKNOWN-PROVENANCE",
+                        source_or_image_id=";".join(sorted({ident(s) for s in (val(pkg, "software_sources") or []) if ident(s)})),
                         software_time=iso(val(pkg, "time_installed")), software_time_basis="PACKAGE_TIME_INSTALLED",
                         lifecycle_state="INSTALLED", management_status="OSMH", collection_status="OK")
         for klass, method, kind in (
