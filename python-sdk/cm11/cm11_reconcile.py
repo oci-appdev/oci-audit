@@ -987,7 +987,7 @@ def main(argv=None) -> int:
     managed_ids = {
         row.get("resource_id", "")
         for row in control_rows
-        if row.get("control_type") == "OSMH-MANAGED-INSTANCE" and row.get("collection_status") == "OK"
+        if row.get("control_type") == "OSMH-PACKAGE-INVENTORY" and row.get("collection_status") == "OK"
     }
     unmanaged_compute = 0
     for row in compute_rows:
@@ -1003,7 +1003,7 @@ def main(argv=None) -> int:
                 "resource_name": row.get("resource_name", ""),
                 "control_status": "VERIFIED" if verified else "NOT-VERIFIED",
                 "scope": row.get("compartment_id", ""),
-                "configuration": "Compute instance matched an OSMH managed-instance ID" if verified else "No exact OSMH managed-instance ID match",
+                "configuration": "Compute instance matched a successful OSMH installed-package collection" if verified else "No exact successful OSMH installed-package collection match",
                 "evidence_interpretation": "OSMH package inventory coverage" if verified else "Obtain OS package inventory and installation-control evidence from the host/alternate management platform",
                 "collection_status": "OK",
                 "collection_error": "",
