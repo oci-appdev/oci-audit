@@ -281,5 +281,61 @@ class Tests(unittest.TestCase):
                              "DYNAMIC-GROUP-NOT-RESOLVED")
 
 
+    def test_retired_collectors_fail_closed(self):
+        import subprocess
+        import os
+        repo = HERE.parents[1]
+        entries = [
+            ["bash", str(repo/"cm11-01-software-installation-control.sh")],
+            [sys.executable, str(repo/"cm11-01/cm11-01-software-installation-control.py")],
+            [sys.executable, str(repo/"lib/cm11-01-reconcile.py")],
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            sentinel = base/"oci-called"
+            fake = base/"oci"
+            fake.write_text("#!/bin/sh\ntouch '" + str(sentinel) + "'\nexit 97\n")
+            fake.chmod(0o700)
+            env = dict(os.environ, PATH=d+os.pathsep+os.environ.get("PATH", ""))
+            for entry in entries:
+                for args in (["--selfcheck"], ["-r", "us-langley-1", "--inventory-only",
+                                               "-o", str(base/"evidence"), "--non-interactive",
+                                               "-c", CHILD, "--confirm-scope-ocid", CHILD,
+                                               "--approve-scan", "YES"]):
+                    with self.subTest(entry=entry, args=args):
+                        result = subprocess.run(entry+args, cwd=repo, env=env,
+                                                capture_output=True, text=True, check=False)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("RETIRED", result.stderr)
+                        self.assertIn("python-sdk/cm11/", result.stderr)
+            self.assertFalse(sentinel.exists())
+            self.assertFalse((base/"evidence").exists())
+
+    def test_evidence_formula_safety_and_private_files(self):
+        import csv
+        import stat
+        with tempfile.TemporaryDirectory() as d:
+            for write in (r.atomic_write_rows, m.write_csv):
+                target = Path(d)/"test.csv"
+                write(str(target), ["name"], [{"name": "=2+3"}, {"name": "@SUM(A1)"},
+                                             {"name": "+1"}, {"name": "-1"}])
+                with target.open(newline="", encoding="utf-8") as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertTrue(all(x["name"].startswith("'") for x in rows))
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_required_inputs_and_scope_refusal(self):
+        with tempfile.TemporaryDirectory() as d:
+            with patch.object(m, "build_auth_context", side_effect=AssertionError("Auth before input validation")):
+                self.assertEqual(m.main(["-r", "us-langley-1", "-o", d], fake_oci()), 1)
+                self.assertEqual(m.main(["-r", "us-langley-1", "-o", d, "--inventory-only", "-u", "missing.csv"], fake_oci()), 1)
+            with patch.object(m, "build_auth_context", return_value=NS(tenancy_id=ROOT, auth_label="MOCK", profile="DEFAULT")), \
+                 patch.object(m, "build_client", return_value=FakeIdentity()), \
+                 patch.object(m.Collection, "identities", side_effect=AssertionError("Collection started")), \
+                 patch("builtins.input", side_effect=[CHILD, ROOT]):
+                self.assertEqual(m.main(["-r", "us-langley-1", "--inventory-only", "-o", d], fake_oci()), 1)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
