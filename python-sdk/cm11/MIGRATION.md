@@ -19,7 +19,7 @@ Original implementations, fixtures and tests remain available at [the verified p
 3. Run the V2 self-check and a controlled inventory-only run. Use the actual approved GovCloud region; examples use us-langley-1.
 4. Obtain authoritative, current installer, software and restriction lists and reconcile all three. The original SDK v1 --approved-sources and -s/--services options are not supported: translate their purpose into the full approved software list and an approved complete scope. An approved source alone is not approval of every package. Do not silently broaden a service-limited job.
 5. Update consumers to the new timestamped directory and filename scheme; preserve old evidence unmodified with its collector commit and schema. Compare known assets, IAM grants, findings and gaps against the authorized reference inventory.
-6. After CI, live RBAC/AD federation and reviewer acceptance, enable the revised automation with its exact target confirmation and YES approval. Sign/archive the evidence package. Do not merge before the acceptance gates.
+6. After CI and independent acceptance, review the proposed revised automation only; do not enable or change it in this audit. For a separately authorized future cutover, use automation with its exact target confirmation and YES approval. Sign/archive the evidence package. Do not merge before the acceptance gates.
 
 ```bash
 python3 -m pip install -r requirements-oci-sdk.txt
@@ -51,6 +51,8 @@ See [README](README.md), [auditor test plan](AUDITOR-TEST-PLAN.md), and [Task 7 
 
 Use exit 0 only as technical collection completion. Exit 1 means no collection started (including retired paths); exit 3 means incomplete collection/reconciliation. Review findings and unresolved provenance even on exit 0. No automated conversion of historical evidence is provided. Keep all live evidence in restricted storage, never in Git.
 
-F04 follow-up: approve referenced cross-compartment boot-volume metadata reads, update the auditor policy to scoped inspect volumes, and retain `image_dispositions_applied.csv` alongside the input hash in scan_plan.json. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md). F09 is a mandatory merge gate, including acceptance of changed scheduled jobs; no old production job can be silently redirected.
+F04 follow-up: approve referenced cross-compartment boot-volume metadata reads, defer referenced image/volume metadata to an existing authorized source owner; do not update auditor policy, and retain `image_dispositions_applied.csv` alongside the input hash in scan_plan.json. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md). F09 is a mandatory merge gate, including acceptance of changed scheduled jobs; no old production job can be silently redirected.
 
-F09 cutover: use [GOVCLOUD-ACCEPTANCE.md](GOVCLOUD-ACCEPTANCE.md) and `cutover-register-template.csv` to inventory every legacy caller and downstream consumer, record reviewed scope/auth/schema and pilot evidence, approve rollback and cutover, and obtain explicit confirmation if there are no legacy scheduled jobs. Do not merge or enable replacements before live F07–F09 approval and exact-candidate CI.
+F09 cutover: use [GOVCLOUD-ACCEPTANCE.md](GOVCLOUD-ACCEPTANCE.md) and `cutover-register-template.csv` to inventory every legacy caller and downstream consumer, record reviewed scope/auth/schema and pilot evidence, approve rollback and cutover, and obtain explicit confirmation if there are no legacy scheduled jobs. Do not merge before live F07–F09 approval and exact-candidate CI. No replacement enablement or schedule change is authorized in this audit.
+
+**Controlling restriction:** see [Option B read-only audit](OPTION-B-READ-ONLY-AUDIT.md). Migration planning/review only; no cloud or directory changes.
