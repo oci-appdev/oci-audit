@@ -337,7 +337,7 @@ not enforce the mandatory scope-confirmation boundary.
 
 ## Canonical Task 7 workflow
 
-`cm11-01-software-installation-control.sh` is the CM-11/CM-11(1) collector.
+`python-sdk/cm11/cm11-01-software-installation-control.py` is the sole active CM-11/CM-11(1) collector in this cutover candidate. The superseded paths refuse execution; see [migration guide](python-sdk/cm11/MIGRATION.md). Live acceptance and PR approval are still required.
 It keeps three evidence questions separate: candidate technical installation
 capability, approved installed/available software resources, and current
 restricted/prohibited software policy.
@@ -345,9 +345,9 @@ restricted/prohibited software policy.
 The read-only inventory includes:
 
 - IAM policies attached to the target and ancestor compartments, classic IAM
-  groups/members, dynamic-group rules and identity-domain boundaries;
+  groups/members, Identity Domains users/groups and domain-specific dynamic-group rules;
 - OS Management Hub managed instances and installed packages;
-- Compute instance boot-image names, versions and exact image OCIDs;
+- current Compute launch-source/image OCIDs, with unknown provenance retained;
 - Container Registry repositories and images;
 - OSMH software sources, managed-instance groups, lifecycle environments and
   scheduled jobs as technical-control evidence.
@@ -355,9 +355,9 @@ The read-only inventory includes:
 Start with an inventory-only run:
 
 ```bash
-bash cm11-01-software-installation-control.sh --selfcheck
+python3 python-sdk/cm11/cm11-01-software-installation-control.py --selfcheck
 
-bash cm11-01-software-installation-control.sh \
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
   -r us-langley-1 \
   --inventory-only \
   -o ./evidence/task7-inventory
@@ -368,8 +368,10 @@ exact tenancy or compartment OCID twice, displays the complete plan and
 requires exact uppercase `YES`. Manual `-c`/`-n` runs have the same approval
 boundary. Approved automation requires `--non-interactive`, one exact
 `--confirm-scope-ocid` for every resolved target and `--approve-scan YES`.
-Use `-p/--profile` when the approved OCI CLI configuration uses a named
+Use `-p/--profile` when the approved OCI SDK configuration uses a named
 profile; the selected profile is printed in the plan.
+
+Identity collection includes all discovered active compartments; explicitly approve this broader boundary. Install the pinned SDK from `requirements-oci-sdk.txt` before running.
 
 The inventory run generates authorized-installer and approved-software
 templates. Have the responsible system/IAM owners and configuration control
@@ -377,7 +379,7 @@ authority complete them, obtain the current restricted-software list from the
 ISSO/designated policy owner, then run the reconciliation:
 
 ```bash
-bash cm11-01-software-installation-control.sh \
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
   -r us-langley-1 \
   -u ./approved/cm11-authorized-installers.csv \
   -a ./approved/cm11-approved-software.csv \
