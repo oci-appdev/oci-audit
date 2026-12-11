@@ -413,5 +413,90 @@ class Tests(unittest.TestCase):
                     m.load_dispositions(str(path), ROOT, row["region"])
 
 
+    def test_security_token_signer_no_api_key_fallback(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            token_file = root/"token"
+            token_file.write_text("synthetic-session-token\n")
+            key_file = root/"key.pem"
+            key = object()
+            signer = object()
+            profile = dict(tenancy=ROOT, security_token_file=str(token_file), key_file=str(key_file),
+                           pass_phrase="synthetic-passphrase", user="ocid1.user.example",
+                           fingerprint="synthetic-fingerprint")
+            oci = fake_oci()
+            oci.config = NS(from_file=Mock(return_value=profile),
+                            validate_config=Mock(side_effect=AssertionError("API key validation invoked")))
+            oci.signer = NS(load_private_key_from_file=Mock(return_value=key))
+            oci.auth = NS(signers=NS(SecurityTokenSigner=Mock(return_value=signer),
+                                     InstancePrincipalsSecurityTokenSigner=Mock(side_effect=AssertionError("fallback")),
+                                     get_resource_principals_signer=Mock(side_effect=AssertionError("fallback"))))
+            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file=str(root/"config"), region="us-langley-1")
+            ctx = m.build_auth_context(oci, args)
+            self.assertEqual(ctx.config, {"region": args.region})
+            self.assertEqual(ctx.tenancy_id, ROOT)
+            self.assertEqual(ctx.auth_label, "SECURITY-TOKEN")
+            self.assertEqual(ctx.profile, args.profile)
+            self.assertIs(ctx.signer, signer)
+            oci.config.from_file.assert_called_once_with(args.config_file, args.profile)
+            oci.signer.load_private_key_from_file.assert_called_once_with(str(key_file), "synthetic-passphrase")
+            oci.auth.signers.SecurityTokenSigner.assert_called_once_with("synthetic-session-token", key)
+            oci.config.validate_config.assert_not_called()
+            # Both standard and domain clients receive the same explicit signer.
+            oci.identity = NS(IdentityClient=Mock())
+            oci.identity_domains = NS(IdentityDomainsClient=Mock())
+            m.build_client(oci, ctx, "identity", "IdentityClient")
+            m.build_client(oci, ctx, "identity_domains", "IdentityDomainsClient", service_endpoint="https://example.invalid")
+            oci.identity.IdentityClient.assert_called_once_with(ctx.config, signer=signer, retry_strategy=oci.retry.DEFAULT_RETRY_STRATEGY)
+            oci.identity_domains.IdentityDomainsClient.assert_called_once_with(ctx.config, signer=signer, retry_strategy=oci.retry.DEFAULT_RETRY_STRATEGY, service_endpoint="https://example.invalid")
+
+    def test_security_token_failure_redacts_and_never_falls_back(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            token_file = Path(d)/"token"
+            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file="unused", region="us-langley-1")
+            base = dict(tenancy=ROOT, security_token_file=str(token_file), key_file="synthetic.pem")
+            oci = fake_oci()
+            oci.config = NS(from_file=Mock(), validate_config=Mock())
+            oci.signer = NS(load_private_key_from_file=Mock(side_effect=RuntimeError("credential-content-should-not-leak")))
+            oci.auth = NS(signers=NS(SecurityTokenSigner=Mock(), InstancePrincipalsSecurityTokenSigner=Mock(), get_resource_principals_signer=Mock()))
+            for profile, content in [(base, None), (base, "  "), (base, "a b"), (base, "synthetic-token"),
+                                     (dict(base, tenancy="invalid"), "synthetic-token"), ({"tenancy": ROOT}, "synthetic-token")]:
+                if content is None:
+                    token_file.unlink(missing_ok=True)
+                else:
+                    token_file.write_text(content)
+                oci.config.from_file.return_value = profile
+                with self.assertRaises(ValueError) as caught:
+                    m.build_auth_context(oci, args)
+                self.assertIn("Cannot load OCI session credentials", str(caught.exception))
+                self.assertNotIn("credential-content-should-not-leak", str(caught.exception))
+            oci.config.validate_config.assert_not_called()
+            oci.auth.signers.SecurityTokenSigner.assert_not_called()
+            oci.auth.signers.InstancePrincipalsSecurityTokenSigner.assert_not_called()
+            oci.auth.signers.get_resource_principals_signer.assert_not_called()
+
+    def test_security_token_requires_explicit_auditor_context(self):
+        import argparse
+        from oci_audit_sdk import add_standard_arguments
+        with self.assertRaises(SystemExit):
+            add_standard_arguments(argparse.ArgumentParser()).parse_args(["--auth", "security-token"])
+        with tempfile.TemporaryDirectory() as d:
+            base = ["-r", "us-langley-1", "--inventory-only", "-o", d]
+            with patch.object(m, "build_auth_context", side_effect=AssertionError("No auth before validation")):
+                for args in (["--auth", "security-token"], ["--auth", "security-token", "-p", "AUDITOR_SESSION"],
+                             ["--auth", "security-token", "-p", "AUDITOR_SESSION", "--expected-auditor-ocid", "not-an-ocid"],
+                             ["--expected-auditor-ocid", "ocid1.user.mock"]):
+                    self.assertEqual(m.main(base+args, fake_oci()), 1)
+            with patch.object(m, "build_auth_context", return_value=NS(tenancy_id=ROOT, auth_label="SECURITY-TOKEN", profile="AUDITOR_SESSION")), \
+                 patch.object(m, "build_client", return_value=FakeIdentity()), \
+                 patch.object(m.Collection, "identities", side_effect=AssertionError("Collection started")), \
+                 patch("builtins.input", side_effect=[CHILD, CHILD, "NO"]):
+                self.assertEqual(m.main(base+["--auth", "security-token", "-p", "AUDITOR_SESSION",
+                                 "--expected-auditor-ocid", "ocid1.user.mock"], fake_oci()), 1)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
