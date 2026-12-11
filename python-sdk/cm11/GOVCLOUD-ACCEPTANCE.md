@@ -1,23 +1,23 @@
 # F09 — GovCloud acceptance and ISSO evidence handoff
 
-**Status: preparation complete; execution NOT-RUN; merge BLOCKED.** This runbook is a proposal for an authorized operator, not evidence of a live run, an ATO decision, or permission to change production. The corrective backlog F01–F09 remains 6/9 (67%); F07 and F08 have implementation/design packages but require live approval. F09 is a mandatory merge gate for draft PR #3.
+**Status: read-only split audit; execution NOT-RUN; merge BLOCKED. No changes to OCI or AD.** Follow [Option B controlling decision](OPTION-B-READ-ONLY-AUDIT.md). This runbook is a proposal for an authorized operator, not evidence of a live run, an ATO decision, or permission to change production. The corrective backlog F01–F09 remains 6/9 (67%); F07 and F08 have implementation/design packages but require live approval. F09 is a mandatory merge gate for draft PR #3.
 
 ## 1. Entry criteria and separation of duties
 
 | Gate | Responsible owner | Required before advancing |
 |---|---|---|
 | Exact release candidate | Development/reviewer | Immutable commit, clean checkout, pinned SDK, successful exact-candidate CI and independent diff review |
-| F07 federation | AD/Bridge, AD FS and OCI IAM owners | Approved Compliance-Auditors mapping, actual immutable identities, sync and revocation results, MFA and independently witnessed sign-in |
-| F08 auditor RBAC | OCI IAM owner and independent reviewer | Approved read permissions, actual user-bound SDK signer and Audit correlation, known-object checks across the relevant service surfaces and effective-access review |
+| F07 federation | AD/Bridge, AD FS and OCI IAM owners | Approved Default/OCI_Auditors mapping, actual immutable identities, sync and revocation results, MFA and independently witnessed sign-in |
+| F08 auditor RBAC | OCI IAM owner and independent reviewer | Approved read permissions, existing Console access and effective-access review, separately attributable owner evidence; optional SDK signer correlation only if already authorized |
 | Live scope | System owner/ISSO | Exact approved tenancy, region, workload targets, global identity catalog, ancestors and referenced source compartments; separately approve any sensitive data boundary |
 | Evidence storage | Evidence custodian | Approved restricted location, access/retention controls, run identifier, source register, SHA-256 and sign-off process |
 | Cutover | Operations owner | Inventory of legacy callers, reviewed migration and rollback plan; no silent command or scope conversion |
 
-Design references: [F07](AD-FEDERATION-VERIFICATION.md), [F08](AUDITOR-RBAC-VERIFICATION.md), [IAM policies](IAM-POLICIES.md), [migration](MIGRATION.md). Do not substitute an administrator or service principal for the federated auditor test. If an entry criterion fails, record BLOCKED and stop. Scope-discovery calls may precede the final YES; authorize that read-only discovery separately.
+Design references: [F07](AD-FEDERATION-VERIFICATION.md), [F08](AUDITOR-RBAC-VERIFICATION.md), [IAM policies](IAM-POLICIES.md), [migration](MIGRATION.md). Use the actual auditor for existing Console review; separately label existing authorized IAM/service-owner SDK evidence. Never substitute or share credentials. If an entry criterion fails, record BLOCKED and stop. Scope-discovery calls may precede the final YES; authorize that read-only discovery separately.
 
 ## 2. Exact candidate and test preparation
 
-Use the approved GovCloud workstation and a dedicated named session profile obtained through the enterprise-approved process. Do not store session credentials in the evidence directory. Download the candidate into a separate checkout, verify the approved full commit SHA, inspect the working tree for changes, and install the pinned requirements in an approved isolated environment.
+Use an approved GovCloud workstation and existing authorized operator credentials only. No new credentials or access changes. The auditor's baseline is Console-first; use optional SDK mode only if the user already has a separately approved path. Do not store session credentials in the evidence directory. Download the candidate into a separate checkout, verify the approved full commit SHA, inspect the working tree for changes, and install the pinned requirements in an approved isolated environment.
 
 ~~~bash
 git fetch origin
@@ -37,13 +37,11 @@ Build the independently approved known-object reference before the scan, coverin
 
 ## 3. Controlled pilot, then each approved scope
 
-Start with one representative approved workload compartment containing known assets. Use the actual region, user OCID and compartment OCID; us-langley-1 is only an example. Perform F07/F08 witnessed read checks using the exact candidate before proceeding. Do not invoke production mutation APIs even to test denial.
+Start with an existing authorized owner collecting one representative approved workload compartment. The auditor independently reviews visible inventory in the existing Console session. If an approved auditor SDK path already exists, use the bounded command in OPTION-B-READ-ONLY-AUDIT.md; it intentionally returns 3 with deferred owner evidence. Use actual region and compartment OCIDs; us-langley-1 is an example. Perform F07/F08 read-only evidence checks. No mutation tests in any environment.
 
 ~~~bash
 python3 python-sdk/cm11/cm11-01-software-installation-control.py \
-  --auth security-token \
-  -p AUDITOR_SESSION \
-  --expected-auditor-ocid '<APPROVED_USER_OCID>' \
+  --auth config -p '<EXISTING_AUTHORIZED_OWNER_PROFILE>' \
   -r us-langley-1 \
   -c '<APPROVED_WORKLOAD_COMPARTMENT_OCID>' \
   --inventory-only \
@@ -58,31 +56,31 @@ Compare pilot results with the reference inventory, then repeat for every explic
 
 ## 4. Acceptance matrix
 
-Use f09-acceptance-template.csv; all tests start NOT-RUN. For each applicable scope, create a separate record (test ID plus scope and run reference). Use PASS, FAIL, BLOCKED, or NOT-RUN. A genuinely inapplicable scenario must have an owner-approved NOT-APPLICABLE rationale and independent evidence; it cannot replace a mandatory gate. A scenario absent from live inventory may be exercised in an approved test environment plus mock regression; never create, delete or terminate production resources for testing.
+Use f09-acceptance-template.csv; all tests start NOT-RUN. For each applicable scope, create a separate record (test ID plus scope and run reference). Use PASS, FAIL, BLOCKED, or NOT-RUN. A genuinely inapplicable scenario (including unauthorized auditor SDK path) requires reviewer-approved NOT-APPLICABLE rationale; owner evidence and existing Console review remain mandatory. Use offline mocks or existing historical evidence for scenarios absent from live inventory; never change OCI or AD to manufacture evidence.
 
 | ID | Test | Expected result |
 |---|---|---|
 | F09-01 | Release candidate | Exact commit, SDK pin, self-check, CI and regression passed |
 | F09-02 | F07 acceptance | AD/OCI identity mapping and actual sign-in independently approved |
-| F09-03 | F08 acceptance | Actual principal and effective read-only RBAC independently approved |
-| F09-04 | Approved scope | Every known expected compartment/domain visible and in the approved plan; no unauthorized workload scope |
+| F09-03 | F08 acceptance | Existing Option B Console and effective RBAC approved; owner SDK sources separately attributable; optional auditor SDK path only if already authorized |
+| F09-04 | Approved scope | Owner scope independently checked; auditor workload limited to SCCA; out-of-scope reads deferred, never broaden access |
 | F09-05 | Refusal | Incorrect OCID or final approval refuses without workload collection or evidence output; use authorized safe test |
 | F09-06 | Compute inventory | Exact known current Compute resources and lifecycle matches; terminating/terminated excluded from current inventory |
-| F09-07 | Image/volume lineage | Known launch and boot-volume image identifiers match; unresolved lineage explicitly flagged |
+| F09-07 | Image/volume lineage | Owner source evidence verifies lineage; auditor captures source reference only; unresolved lineage flagged |
 | F09-08 | Deleted/unreadable image | Unapproved 404 remains error; only valid owner-reviewed exact disposition reclassifies it; preserve original response and provenance gap |
-| F09-09 | OSMH inventory | Known enrolled hosts, packages, sources, groups, environments and jobs reconciled; unmanaged or unknown provenance recorded as gaps |
+| F09-09 | OSMH inventory | Existing service owner package evidence and auditor-visible inventory separately reconciled; gaps retained |
 | F09-10 | Registry inventory | Known repositories/images/digests match; availability not misrepresented as deployment |
-| F09-11 | IAM and directory | Classic/domain members and dynamic rules, ancestor grants, quoted principal matching and ambiguity handling compared to owner-approved source |
+| F09-11 | IAM and directory | Existing IAM owner evidence compared to approved source; no global auditor reads |
 | F09-12 | Pagination and empty results | Complete known-object counts; genuinely empty successful reads distinguished from denial |
 | F09-13 | Failed/expired access | Failure retained and exit 3 (or startup 1 before collection); no fallback, no false clean inventory |
 | F09-14 | Authoritative inputs | Signed current installer/software/restriction lists bound to recorded hashes; disposition file separately validated if supplied |
 | F09-15 | Reconciliation | Candidate entitlement, approval and restriction findings agree with independent reference; restricted/prohibited match takes priority |
 | F09-16 | Evidence integrity | Expected artifacts present, private permissions verified, immutable evidence index/hashes reviewed; no credential material |
 | F09-17 | Full scope coverage | All approved regions/scopes reconciled, zero unresolved technical errors or identity gaps in accepted final collection runs |
-| F09-18 | Safe cutover | All scheduled jobs and consumers inventoried and accepted, test migration completed, rollback approved |
+| F09-18 | Safe cutover | Existing callers and consumers inventoried, proposed migration and rollback reviewed only; no scheduled job change |
 | F09-19 | Independent live acceptance | System owner, IAM owner, independent reviewer and ISSO approve exact release candidate and restricted evidence reference |
 
-Use a read-only independent Audit record review to correlate actual principal and observed operations. The operator-declared expected auditor OCID in scan_plan.json is not authenticated proof. Record API request IDs when available; correlate successful operations using time, exact principal, operation and scope. If a service does not emit sufficiently attributable audit events, document alternate owner-approved evidence and review it independently.
+Use an existing authorized read-only Audit record review to correlate actual principal and operations, separately by role. Optional auditor SDK preflight matches local unverified token subject, not authenticated proof; Console evidence remains baseline. Record API request IDs when available; correlate successful operations using time, exact principal, operation and scope. If a service does not emit sufficiently attributable audit events, document alternate owner-approved evidence and review it independently.
 
 ## 5. Final reconciliation
 
@@ -90,8 +88,7 @@ After the inventory pilot, obtain the authoritative lists from their owners usin
 
 ~~~bash
 python3 python-sdk/cm11/cm11-01-software-installation-control.py \
-  --auth security-token -p AUDITOR_SESSION \
-  --expected-auditor-ocid '<APPROVED_USER_OCID>' \
+  --auth config -p '<EXISTING_AUTHORIZED_OWNER_PROFILE>' \
   -r us-langley-1 -c '<APPROVED_WORKLOAD_COMPARTMENT_OCID>' \
   -u /restricted/approved/cm11-authorized-installers.csv \
   -a /restricted/approved/cm11-approved-software.csv \
@@ -120,13 +117,13 @@ CM11-F09/<approved-release>/<run-id>/
   evidence-index.csv
 ~~~
 
-For each completed collection directory require scan_plan.json, coverage.csv, collection_errors.csv, review_gaps.csv, image_dispositions_applied.csv, software_inventory.csv, authorized_installer_template.csv, installer_entitlements.csv, approved_software_template.csv, software_reconciliation.csv, restricted_findings.csv, technical_controls.csv, iam_policy_statements.csv, identity_membership.csv, input_provenance.csv and summary.txt. Partial runs may lack files; preserve them and record the failure instead of fabricating missing rows. Keep original files immutable. Use evidence-index-template.csv to record restricted relative paths, file size, SHA-256, run reference, capture time and reviewer; verify hashes after transfer. Store signed index/approval outside the indexed data set or record its hash in a separate signed receipt; do not create self-referential hashes.
+For each completed collection directory require scan_plan.json, coverage.csv, collection_errors.csv, review_gaps.csv, image_dispositions_applied.csv, image_dispositions_not_applied.csv, software_inventory.csv, authorized_installer_template.csv, installer_entitlements.csv, approved_software_template.csv, software_reconciliation.csv, restricted_findings.csv, technical_controls.csv, iam_policy_statements.csv, identity_membership.csv, input_provenance.csv and summary.txt. Partial runs may lack files; preserve them and record the failure instead of fabricating missing rows. Keep original files immutable. Use evidence-index-template.csv to record restricted relative paths, file size, SHA-256, run reference, capture time and reviewer; verify hashes after transfer. Store signed index/approval outside the indexed data set or record its hash in a separate signed receipt; do not create self-referential hashes.
 
 Manual control evidence includes effective IAM review, AD membership and privileged access, SSH/sudo/local admin and Windows application inventory, break-glass, unmanaged hosts, OKE/Functions and deployment pipelines, immutable deployed image digests, package manager enforcement, and approved normal/emergency installation/change samples. Refer to the root Task 7 evidence guide. Technical collector release acceptance is distinct from CM-11 operational-control closure and the ATO decision. No automatic ATO approval follows from CI or collector exit 0.
 
 ## 7. Merge, cutover and rollback
 
-Keep PR #3 draft and unmerged until F07, F08 and F09 live acceptance is complete, exact final-head CI and independent review are green, and operations approves the legacy scheduled-job migration. The code retirement guards will return exit 1 at old paths after cutover. Inventory all old CLI and SDK callers and evidence consumers, including external schedulers and runbooks. If none exist, obtain operations' written confirmation. Test the revised command, auth mode, scope approval, output naming and downstream schema in an authorized pilot. Define maintenance window, owner and rollback triggers; pause old jobs before enabling reviewed replacements, avoid duplicate runs, and monitor the first scheduled execution. Rollback should pause/revert the approved deployment and preserve all evidence; do not silently resume obsolete collectors or substitute administrative credentials. A rollback requires operations approval and an explicit evidence plan.
+Keep PR #3 draft and unmerged until F07, F08 and F09 live acceptance is complete, exact final-head CI and independent review are green, and operations approves the legacy scheduled-job migration. The code retirement guards will return exit 1 at old paths after cutover. Inventory all old CLI and SDK callers and evidence consumers, including external schedulers and runbooks. If none exist, obtain operations' written confirmation. Review revised command, auth mode, scope and output schema using offline tests and existing authorized pilot evidence. Record maintenance window, owner and rollback criteria as planning only. Do not change, pause, enable, deploy or roll back any scheduled job or OCI/AD resource in this audit.
 
 Record separate decisions:
 - **Collector release/merge:** APPROVED only after required live gates and migration acceptance.
@@ -134,3 +131,7 @@ Record separate decisions:
 - **ATO:** separately determined by authorized officials.
 
 Until all mandatory live gates pass, report F01–F09 as 6/9 addressed (67%), F07/F08/F09 open, and ATO not established. Do not mark a template row PASS without actual reviewed evidence.
+
+## Controlling read-only restriction
+
+The full audit may be collected by already authorized IAM/service owners, and the existing auditor reviews Console-visible data plus separately labeled evidence. If permission is missing, record the gap. Do not expand Option B's two-statement policy, issue credentials, configure federation, add/remove memberships, or perform a mutation probe. Optional bounded workload SDK runs always return 3 and cannot substitute for owner evidence. Keep PR #3 draft and live acceptance open. No cloud or directory changes, including scheduled jobs, are authorized.
