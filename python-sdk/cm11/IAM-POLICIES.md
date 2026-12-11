@@ -15,6 +15,7 @@ Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect dynamic-groups in tenancy
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect domains in tenancy
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect instances in compartment <WORKLOAD>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to read instance-images in compartment <IMAGE_COMPARTMENT>
+Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect volumes in compartment <BOOT_VOLUME_COMPARTMENT>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to read osmh-managed-instances in compartment <WORKLOAD>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect osmh-managed-instance-groups in compartment <WORKLOAD>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect osmh-software-sources in compartment <WORKLOAD>
@@ -33,4 +34,4 @@ References:
 
 Record exact AD group ID, identity provider, OCI domain/group OCID, signed mapping approval, effective access review, positive list/get evidence, and independently reviewed negative write-access evidence. Do not attempt production mutation to test denial. Keep these records out of public Git.
 
-F05: verify the auditor's approved Identity Domains directory read access to SCIM `list_dynamic_resource_groups` in every in-scope domain. Classic `inspect dynamic-groups` does not by itself establish this access. F04 records launch-source metadata from the Compute instance and retains failed image reads; no additional boot-volume API read or privilege is introduced.
+F05: verify the auditor's approved Identity Domains directory read access to SCIM `list_dynamic_resource_groups` in every in-scope domain. Classic `inspect dynamic-groups` does not by itself establish this access. F04 uses GetBootVolume for lineage; Oracle's core IAM reference specifies VOLUME_INSPECT, covered by inspect volumes. Scope to authorized boot-volume compartments; test cross-compartment references. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md).
