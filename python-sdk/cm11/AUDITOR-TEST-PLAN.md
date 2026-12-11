@@ -12,7 +12,7 @@ Review these generated read calls with the IAM owner and derive the minimal poli
 |---|---|
 | Scope and inherited policies | get_compartment, list_compartments, list_policies |
 | Classic IAM | list_users, list_groups, list_user_group_memberships, list_dynamic_groups |
-| Identity Domains | list_domains; SCIM list_users/list_groups |
+| Identity Domains | list_domains; SCIM list_users/list_groups/list_dynamic_resource_groups |
 | Compute | list_instances, get_image |
 | OSMH | list_managed_instances, list_managed_instance_installed_packages, list_software_sources, list_managed_instance_groups, list_lifecycle_environments, list_scheduled_jobs |
 | OCIR | list_container_repositories, list_container_images |
@@ -26,3 +26,5 @@ These are required evidence reads, not a deployable IAM policy. Validate permiss
 3. Verify prohibited write permissions through policy review, a sandbox or authorized negative test plan. Do not attempt production changes merely to test denial.
 4. Exercise scope refusal, incorrect OCID, wrong approval value, denied API, empty successful API, and SCIM pagination. Confirm no workload calls/evidence on refusal, and exit 3 with structured gaps on failure.
 5. Reconcile authorized installers, approved software and restricted lists; obtain effective-access review, manual host/OKE evidence and ISSO/CCB sign-off.
+
+F02–F05: verify known review gaps produce review_gaps.csv and summary counts without false API errors; terminated instances do not enter current software inventory. A boot-volume launch must retain its source OCID and unknown provenance. Ambiguous image 404 must remain a failed collection read, not a confirmed deletion. Verify domain dynamic group rules by qualified name and OCID, independently review actual resource membership.
