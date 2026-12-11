@@ -645,16 +645,28 @@ def entitlement_members(
             return failures, "GROUP-MEMBERSHIP-COLLECTION-INCOMPLETE"
         return matches, "GROUP-MEMBERSHIP-RESOLVED"
     if ptype == "DYNAMIC_GROUP":
+        qualified = "/" in principal_name
+        by_id = principal_name.lower().startswith("id ")
         matches = [
-            row
-            for row in memberships
+            row for row in memberships
             if row.get("principal_type") == "DYNAMIC_GROUP"
             and (
-                casefold(row.get("principal_name")) == casefold(principal_name)
-                or normalized(row.get("principal_id")) == normalized(principal_name.removeprefix("id "))
+                (by_id and normalized(row.get("principal_id")) == normalized(principal_name[3:]))
+                or (not by_id and qualified and row.get("identity_system") == "OCI-IDENTITY-DOMAIN"
+                    and casefold(row.get("principal_name")) == casefold(principal_name))
+                or (not by_id and not qualified and row.get("identity_system") != "OCI-IDENTITY-DOMAIN"
+                    and casefold(row.get("principal_name")) == casefold(principal_name))
             )
         ]
-        return matches, "DYNAMIC-GROUP-RULE-RESOLVED" if matches else "DYNAMIC-GROUP-NOT-RESOLVED"
+        if not matches or len({row.get("principal_id") for row in matches}) != 1:
+            return [], "DYNAMIC-GROUP-NOT-RESOLVED"
+        if any(row.get("collection_status") != "OK" or not normalized(row.get("membership_detail")) for row in matches):
+            return [], "DYNAMIC-GROUP-NOT-RESOLVED"
+        if len({normalized(row.get("membership_detail")) for row in matches}) != 1:
+            return [], "DYNAMIC-GROUP-NOT-RESOLVED"
+        # The default domain can mirror classic IAM. Prefer domain provenance for
+        # duplicate OCID results; do not claim actual resources satisfy the rule.
+        return [next((row for row in matches if row.get("identity_system") == "OCI-IDENTITY-DOMAIN"), matches[0])], "DYNAMIC-GROUP-RULE-RESOLVED"
     return [], "NON-GROUP-PRINCIPAL"
 
 
@@ -932,6 +944,12 @@ def main(argv=None) -> int:
     restricted_findings: list[dict[str, str]] = []
     for software in software_rows:
         output = dict(software)
+        if software.get("collection_status") == "REVIEW-REQUIRED":
+            output.update({"approval_status": "UNKNOWN-PROVENANCE", "restriction_status": "NOT-EVALUATED",
+                           "review_result": "PROVENANCE-REVIEW-REQUIRED",
+                           "review_note": software.get("collection_error", "Obtain provenance evidence")})
+            reconciled.append(output)
+            continue
         if software.get("collection_status") != "OK":
             output.update(
                 {
@@ -1025,38 +1043,13 @@ def main(argv=None) -> int:
             finding["severity"] = "CRITICAL" if normalized(restriction.get("category")).upper() == "PROHIBITED" else "HIGH"
             restricted_findings.append(finding)
 
-    # Add an explicit Compute-to-OSMH coverage control. A mismatch is not proof
-    # that the agent is absent; it is a verification gap requiring host evidence.
-    compute_rows = [
-        row
-        for row in software_rows
-        if row.get("software_type") == "COMPUTE_BOOT_IMAGE" and row.get("collection_status") == "OK"
-    ]
-    managed_ids = {
-        row.get("resource_id", "")
+    # The SDK collector records one coverage control per current instance,
+    # including boot-volume sources and image lookup failures.
+    unmanaged_compute = sum(
+        row.get("control_type") == "OSMH-INVENTORY-COVERAGE"
+        and row.get("control_status") == "NOT-VERIFIED"
         for row in control_rows
-        if row.get("control_type") == "OSMH-PACKAGE-INVENTORY" and row.get("collection_status") == "OK"
-    }
-    unmanaged_compute = 0
-    for row in compute_rows:
-        verified = row.get("resource_id", "") in managed_ids
-        if not verified:
-            unmanaged_compute += 1
-        control_rows.append(
-            {
-                "compartment_id": row.get("compartment_id", ""),
-                "compartment_name": row.get("compartment_name", ""),
-                "control_type": "OSMH-INVENTORY-COVERAGE",
-                "resource_id": row.get("resource_id", ""),
-                "resource_name": row.get("resource_name", ""),
-                "control_status": "VERIFIED" if verified else "NOT-VERIFIED",
-                "scope": row.get("compartment_id", ""),
-                "configuration": "Compute instance matched a successful OSMH installed-package collection" if verified else "No exact successful OSMH installed-package collection match",
-                "evidence_interpretation": "OSMH package inventory coverage" if verified else "Obtain OS package inventory and installation-control evidence from the host/alternate management platform",
-                "collection_status": "OK",
-                "collection_error": "",
-            }
-        )
+    )
 
     source_rows = [
         source_row("AUTHORIZED-INSTALLERS", args.authorized_input, authorized_rows, inventory_only, args.region, args.timestamp),
