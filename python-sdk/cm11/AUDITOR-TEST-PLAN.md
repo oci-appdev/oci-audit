@@ -28,3 +28,7 @@ These are required evidence reads, not a deployable IAM policy. Validate permiss
 5. Reconcile authorized installers, approved software and restricted lists; obtain effective-access review, manual host/OKE evidence and ISSO/CCB sign-off.
 
 F02–F05: verify known review gaps produce review_gaps.csv and summary counts without false API errors; terminated instances do not enter current software inventory. A boot-volume launch must retain its source OCID and unknown provenance. Ambiguous image 404 must remain a failed collection read, not a confirmed deletion. Verify domain dynamic group rules by qualified name and OCID, independently review actual resource membership.
+
+## F04 follow-up and mandatory merge gate
+
+Validate GetBootVolume using inspect volumes in the approved source compartment; test known image-derived boot volumes, missing image ID, denied volume read, confirmed deleted source, ambiguous 404 without disposition, and non-404 denial despite a disposition. Compare against owner-approved source evidence and retain original 404 details. F09 live GovCloud validation with the actual auditor identity, known-object comparison, and explicit approval of legacy job migration is mandatory before merging PR #3. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md).
