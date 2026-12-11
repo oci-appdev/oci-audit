@@ -1,0 +1,10 @@
+test_id,status,tenancy_ocid,region,ad_group_guid,ad_group_sid,oci_domain_ocid,oci_group_ocid,test_identity_reference,captured_at_utc,evidence_reference,evidence_sha256,owner,independent_reviewer,approval_reference,notes
+F07-01,NOT-RUN,,,,,,,,,,,,,,
+F07-02,NOT-RUN,,,,,,,,,,,,,,
+F07-03,NOT-RUN,,,,,,,,,,,,,,
+F07-04,NOT-RUN,,,,,,,,,,,,,,
+F07-05,NOT-RUN,,,,,,,,,,,,,,
+F07-06,NOT-RUN,,,,,,,,,,,,,,
+F07-07,NOT-RUN,,,,,,,,,,,,,,
+F07-08,NOT-RUN,,,,,,,,,,,,,,
+F07-09,NOT-RUN,,,,,,,,,,,,,,

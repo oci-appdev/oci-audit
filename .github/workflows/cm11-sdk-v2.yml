@@ -1,0 +1,20 @@
+name: CM11 V2 pinned SDK verification
+on:
+  pull_request:
+  push:
+    branches:
+      - cm11-sdk-v2
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-oci-sdk.txt
+      - run: python python-sdk/cm11/tests/verify_sdk_surface.py
+      - run: python python-sdk/cm11/cm11-01-software-installation-control.py --selfcheck
+      - run: python python-sdk/cm11/tests/test_cm11_v2.py

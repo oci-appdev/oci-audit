@@ -1,0 +1,1 @@
+reference_id,tenancy_ocid,region,scope_ocid,service,resource_type,resource_id,parent_id,expected_lifecycle_state,expected_attributes_reference,expected_count,observed_at_utc,source_reference,source_sha256,owner,reviewer,notes

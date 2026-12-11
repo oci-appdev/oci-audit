@@ -1,6 +1,6 @@
 # Task 7 — CM-11 Software Installation Control Evidence Guide
 
-`cm11-01-software-installation-control.sh` is the canonical Task 7 collector.
+`python-sdk/cm11/cm11-01-software-installation-control.py` is the sole active Task 7 collector in the proposed cutover. See [migration guide](python-sdk/cm11/MIGRATION.md). Live and reviewer acceptance remain required.
 It is a read-only evidence workflow for these worksheet questions:
 
 1. Who can install or provision software/resources?
@@ -29,12 +29,14 @@ still require IAM review.
 
 ## Safe operating sequence
 
+Install the pinned SDK from `requirements-oci-sdk.txt`.
+
 ### 1. Run discovery only
 
 ```bash
-bash cm11-01-software-installation-control.sh --selfcheck
+python3 python-sdk/cm11/cm11-01-software-installation-control.py --selfcheck
 
-bash cm11-01-software-installation-control.sh \
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
   -r us-langley-1 \
   --inventory-only \
   -o ./evidence/task7-inventory
@@ -49,13 +51,13 @@ only after exact uppercase `YES`.
 Selecting the tenancy scans the tenancy root plus every active discovered child
 compartment. Selecting a compartment scans only that exact workload
 compartment, while IAM policy evidence also includes its ancestors because
-parent policies can affect a child.
+parent policies can affect a child. Identity collection also includes classic tenancy identities and discovered Identity Domains across the catalog; approve that broader boundary separately.
 
 Manual `-c` or `-n` runs also require every resolved OCID twice and exact
 uppercase `YES`. Approved automation is explicit:
 
 ```bash
-bash cm11-01-software-installation-control.sh \
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
   -c ocid1.compartment... \
   -r us-langley-1 \
   --non-interactive \
@@ -67,7 +69,7 @@ bash cm11-01-software-installation-control.sh \
 
 For a multi-compartment `-n` job, provide one
 `--confirm-scope-ocid <resolved-ocid>` in the displayed target order for every
-resolved target. Use `-p/--profile` when the approved CLI configuration uses a
+resolved target. Use `-p/--profile` when the approved SDK configuration uses a
 named profile; the profile is included in the pre-scan evidence plan.
 
 ### 2. Complete the authoritative inputs
@@ -122,7 +124,7 @@ mistaken for DOJ/OCS policy.
 ### 3. Run the complete reconciliation
 
 ```bash
-bash cm11-01-software-installation-control.sh \
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
   -r us-langley-1 \
   -u ./approved/cm11-authorized-installers.csv \
   -a ./approved/cm11-approved-software.csv \
@@ -138,21 +140,23 @@ authority, provider, source reference and dates for each supplied list.
 | Output | Review purpose |
 |---|---|
 | `software_inventory` | OCI facts only: package/image/resource identity, version, source, lifecycle and collection state |
-| `installer_entitlements` | Candidate IAM capability expanded to known classic-group users and reconciled to the authorized-installer source |
+| `installer_entitlements` | Candidate IAM capability expanded to known classic and domain group users and reconciled to the authorized-installer source |
 | `authorized_installer_template` | Review starting point; not authorization until completed and signed |
 | `approved_software_template` | Distinct live items converted to approval-review rows |
 | `software_reconciliation` | Approval status, restricted-list match and prioritized review result for every live item |
 | `restricted_findings` | One row for every restricted/prohibited list match |
 | `technical_controls` | OSMH, repository, image-pinning and Compute-to-OSMH coverage evidence |
 | `iam_policy_statements` | Every collected statement plus transparent heuristic parsing and the documented built-in Administrators grant |
-| `identity_membership` | Classic group users, dynamic-group matching rules and identity-domain boundary rows |
+| `identity_membership` | Classic and domain group users, dynamic-group matching rules and directory evidence |
 | `coverage` | Compartment/service/parent result counts; required to distinguish zero assets from failed collection |
-| `collection_errors` | Failed/denied/unsupported calls; retained only when present |
+| `review_gaps` | Known host, package and source provenance gaps; separate from API errors |
+| `summary.txt` | Collection result and review counts, not compliance |
+| `collection_errors` | Failed/denied/unsupported calls; CSV always present |
 
 Exit code `0` means collection and reconciliation completed. It does not mean
 the control passed. Exit code `3` means evidence is incomplete, including a
-denied call, malformed response, missing required source list, or a referenced
-identity-domain group whose members were not collected.
+denied call, malformed response, or a referenced
+identity-domain group whose members were not collected. Missing required source inputs are startup refusal (exit 1). Known provenance gaps can remain on exit 0 and require disposition.
 
 Prioritize these review results:
 
@@ -195,7 +199,7 @@ and cross-reference the following evidence:
 For every Compute row with `OSMH-INVENTORY-COVERAGE=NOT-VERIFIED`, obtain an
 alternate authoritative host package/application inventory. The value does not
 prove that OSMH is disabled; it records that the exact Compute OCID was not
-verified in the collected OSMH managed-instance set.
+verified in a successful collected OSMH package inventory.
 
 ## Evidence handling and sign-off
 
@@ -227,3 +231,11 @@ evidence location and record:
   <https://docs.oracle.com/en-us/iaas/Content/Registry/Concepts/registrypolicyrepoaccess.htm>
 - Compute launch/image policy examples:
   <https://docs.oracle.com/en-us/iaas/Content/Identity/Concepts/commonpolicies.htm>
+
+## CM11 V2 live acceptance and release gate
+
+Use [F09 GovCloud acceptance](python-sdk/cm11/GOVCLOUD-ACCEPTANCE.md) to complete F07 federation, F08 auditor RBAC, F09 known-object comparison, restricted evidence indexing and scheduled-job migration approval. The acceptance template starts NOT-RUN. Collector release approval, Task 7 operational-control closure and ATO approval are separate decisions. Preserve all evidence outside Git.
+
+## Controlling Option B boundary
+
+[Option B read-only decision](python-sdk/cm11/OPTION-B-READ-ONLY-AUDIT.md) supersedes prior auditor group/permissions assumptions. Auditor Console-first existing access, separate authorized owner SDK evidence, no policy or directory changes. Optional bounded workload inventory is partial and returns 3 by design. Do not initiate any cloud, AD, identity, credential or scheduling changes.

@@ -1,0 +1,4 @@
+decision_id,decision_type,status,release_commit,restricted_evidence_reference,evidence_index_sha256,decision_authority,independent_reviewer,decision_date_utc,conditions_or_exceptions,approval_reference
+"D01","Collector release and merge","PENDING","","","","","","","",""
+"D02","Task 7 operational control closure","PENDING","","","","","","","",""
+"D03","ATO decision","PENDING","","","","","","","",""
