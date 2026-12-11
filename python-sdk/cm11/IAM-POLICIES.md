@@ -13,8 +13,8 @@ Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect users in tenancy
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect groups in tenancy
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect dynamic-groups in tenancy
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect domains in tenancy
-Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect instances in compartment <WORKLOAD>
-Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to read instance-images in compartment <IMAGE_COMPARTMENT>
+Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to read instances in compartment <WORKLOAD>
+Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect instance-images in compartment <IMAGE_COMPARTMENT>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect volumes in compartment <BOOT_VOLUME_COMPARTMENT>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to read osmh-managed-instances in compartment <WORKLOAD>
 Allow group '<DOMAIN>'/'<AUDITOR_GROUP>' to inspect osmh-managed-instance-groups in compartment <WORKLOAD>
@@ -38,4 +38,8 @@ F05: verify the auditor's approved Identity Domains directory read access to SCI
 
 ## F07 design baseline
 
-The pinned Stack 03 policy grants inspect all-resources, read audit-events, inspect policies, read log-groups and inspect tag-namespaces in the SCCA home tree. Do not duplicate already-effective inspect privileges; verify F08 gaps for package/image reads and authorized directory/ancestor/source visibility. See [AD-FEDERATION-VERIFICATION.md](AD-FEDERATION-VERIFICATION.md) for source references and acceptance.
+The pinned Stack 03 policy grants inspect all-resources, read audit-events, inspect policies, read log-groups and inspect tag-namespaces in the SCCA home tree. Do not duplicate already-effective inspect privileges; verify F08 gaps for instance/package reads and authorized directory/ancestor/source visibility. See [AD-FEDERATION-VERIFICATION.md](AD-FEDERATION-VERIFICATION.md) for source references and acceptance.
+
+## F08 API-permission refinement
+
+Oracle core IAM reference identifies ListInstances as INSTANCE_READ and GetImage as INSTANCE_IMAGE_INSPECT. GetBootVolume remains VOLUME_INSPECT. Inspect all-resources in the SCCA home tree can cover image/volume metadata there, but not all instance/package reads. Check applicable compute-cluster dependencies and source compartment scope separately. See [RBAC verification](AUDITOR-RBAC-VERIFICATION.md) and https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/corepolicyreference_topic-Permissions_Required_for_Each_API_Operation.htm. No grant is deployed by this PR.
