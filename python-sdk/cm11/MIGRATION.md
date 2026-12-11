@@ -50,3 +50,5 @@ See [README](README.md), [auditor test plan](AUDITOR-TEST-PLAN.md), and [Task 7 
 | New V2 metadata | scan_plan.json, review_gaps.csv, summary.txt |
 
 Use exit 0 only as technical collection completion. Exit 1 means no collection started (including retired paths); exit 3 means incomplete collection/reconciliation. Review findings and unresolved provenance even on exit 0. No automated conversion of historical evidence is provided. Keep all live evidence in restricted storage, never in Git.
+
+F04 follow-up: approve referenced cross-compartment boot-volume metadata reads, update the auditor policy to scoped inspect volumes, and retain `image_dispositions_applied.csv` alongside the input hash in scan_plan.json. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md). F09 is a mandatory merge gate, including acceptance of changed scheduled jobs; no old production job can be silently redirected.
