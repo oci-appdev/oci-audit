@@ -31,6 +31,12 @@ class FakeIdentity:
         raise AssertionError("Workload collection must not start")
 
 
+def synthetic_token(subject="ocid1.user.mock", seconds=3600):
+    import base64, json, time
+    data = base64.urlsafe_b64encode(json.dumps({"sub": subject, "exp": int(time.time())+seconds}).encode()).decode().rstrip("=")
+    return "synthetic." + data + ".signature"
+
+
 def fake_oci():
     return NS(retry=NS(DEFAULT_RETRY_STRATEGY=object()),
               pagination=NS(list_call_get_all_results=lambda f, *a, **kw: f(*a, **kw)))
@@ -378,7 +384,8 @@ class Tests(unittest.TestCase):
                     w.writeheader()
                     w.writerows(rows)
             write([row])
-            approvals, digest = m.load_dispositions(str(path), ROOT, row["region"])
+            approvals, digest, rejected = m.load_dispositions(str(path), ROOT, row["region"])
+            self.assertEqual(rejected, [])
             self.assertEqual(len(digest), 64)
             def fail(status, code):
                 def get(*a, **kw):
@@ -405,7 +412,21 @@ class Tests(unittest.TestCase):
                              lifecycle_state="RUNNING", image_id=row["image_ocid"]))
             self.assertTrue(c.ledger.incomplete)
             self.assertEqual(c.applied_dispositions, [])
-            for invalid in ([dict(row, expiration_date=(today-timedelta(days=1)).isoformat())],
+            expired = dict(row, approval_date=(today-timedelta(days=2)).isoformat(),
+                           expiration_date=(today-timedelta(days=1)).isoformat())
+            future = dict(row, approval_date=(today+timedelta(days=1)).isoformat(),
+                          expiration_date=(today+timedelta(days=2)).isoformat())
+            for stale, reason in [(expired, "EXPIRED"), (future, "NOT-YET-VALID")]:
+                write([stale])
+                accepted, _, rejected = m.load_dispositions(str(path), ROOT, row["region"])
+                self.assertEqual(accepted, {})
+                self.assertEqual(rejected[0]["reason"], reason)
+                c = m.Collection(fake_oci(), None, None)
+                c.image_dispositions = accepted
+                c.compute_source(T, fail(404, "NotFound"), vm)
+                self.assertTrue(c.ledger.incomplete)
+                self.assertEqual(c.applied_dispositions, [])
+            for invalid in ([expired, expired], [dict(row, expiration_date=(today-timedelta(days=1)).isoformat())],
                             [dict(row, reviewer=row["image_owner"])], [dict(row, region="other")],
                             [row, row]):
                 write(invalid)
@@ -418,7 +439,8 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             token_file = root/"token"
-            token_file.write_text("synthetic-session-token\n")
+            token = synthetic_token()
+            token_file.write_text(token+"\n")
             key_file = root/"key.pem"
             key = object()
             signer = object()
@@ -432,7 +454,7 @@ class Tests(unittest.TestCase):
             oci.auth = NS(signers=NS(SecurityTokenSigner=Mock(return_value=signer),
                                      InstancePrincipalsSecurityTokenSigner=Mock(side_effect=AssertionError("fallback")),
                                      get_resource_principals_signer=Mock(side_effect=AssertionError("fallback"))))
-            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file=str(root/"config"), region="us-langley-1")
+            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file=str(root/"config"), region="us-langley-1", expected_auditor_ocid="ocid1.user.mock")
             ctx = m.build_auth_context(oci, args)
             self.assertEqual(ctx.config, {"region": args.region})
             self.assertEqual(ctx.tenancy_id, ROOT)
@@ -441,7 +463,7 @@ class Tests(unittest.TestCase):
             self.assertIs(ctx.signer, signer)
             oci.config.from_file.assert_called_once_with(args.config_file, args.profile)
             oci.signer.load_private_key_from_file.assert_called_once_with(str(key_file), "synthetic-passphrase")
-            oci.auth.signers.SecurityTokenSigner.assert_called_once_with("synthetic-session-token", key)
+            oci.auth.signers.SecurityTokenSigner.assert_called_once_with(token, key)
             oci.config.validate_config.assert_not_called()
             # Both standard and domain clients receive the same explicit signer.
             oci.identity = NS(IdentityClient=Mock())
@@ -455,13 +477,13 @@ class Tests(unittest.TestCase):
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as d:
             token_file = Path(d)/"token"
-            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file="unused", region="us-langley-1")
+            args = NS(auth="security-token", profile="AUDITOR_SESSION", config_file="unused", region="us-langley-1", expected_auditor_ocid="ocid1.user.mock")
             base = dict(tenancy=ROOT, security_token_file=str(token_file), key_file="synthetic.pem")
             oci = fake_oci()
             oci.config = NS(from_file=Mock(), validate_config=Mock())
             oci.signer = NS(load_private_key_from_file=Mock(side_effect=RuntimeError("credential-content-should-not-leak")))
             oci.auth = NS(signers=NS(SecurityTokenSigner=Mock(), InstancePrincipalsSecurityTokenSigner=Mock(), get_resource_principals_signer=Mock()))
-            for profile, content in [(base, None), (base, "  "), (base, "a b"), (base, "synthetic-token"),
+            for profile, content in [(base, None), (base, "  "), (base, "a b"), (base, synthetic_token()), (base, synthetic_token("ocid1.user.other")), (base, synthetic_token(seconds=300)),
                                      (dict(base, tenancy="invalid"), "synthetic-token"), ({"tenancy": ROOT}, "synthetic-token")]:
                 if content is None:
                     token_file.unlink(missing_ok=True)
@@ -491,11 +513,77 @@ class Tests(unittest.TestCase):
                     self.assertEqual(m.main(base+args, fake_oci()), 1)
             with patch.object(m, "build_auth_context", return_value=NS(tenancy_id=ROOT, auth_label="SECURITY-TOKEN", profile="AUDITOR_SESSION")), \
                  patch.object(m, "build_client", return_value=FakeIdentity()), \
-                 patch.object(m.Collection, "identities", side_effect=AssertionError("Collection started")), \
+                 patch.object(m, "discover_scca", return_value=[T]), \
+                 patch.object(m.Collection, "workloads", side_effect=AssertionError("Collection started")), \
                  patch("builtins.input", side_effect=[CHILD, CHILD, "NO"]):
                 self.assertEqual(m.main(base+["--auth", "security-token", "-p", "AUDITOR_SESSION",
-                                 "--expected-auditor-ocid", "ocid1.user.mock"], fake_oci()), 1)
+                                 "--expected-auditor-ocid", "ocid1.user.mock", "--option-b-workload-only",
+                                 "--scca-root-ocid", CHILD, "-c", CHILD], fake_oci()), 1)
             self.assertEqual(list(Path(d).iterdir()), [])
+
+
+    def test_option_b_discovery_and_partial_run(self):
+        import csv, json
+        from unittest.mock import Mock
+        scca = "ocid1.compartment.scca"
+        def comp(oid, parent, label):
+            return NS(id=oid, compartment_id=parent, name=label, lifecycle_state="ACTIVE")
+        def listing(rows):
+            return lambda *a, **kw: NS(data=rows)
+        identity = NS(get_compartment=Mock(return_value=NS(data=comp(scca, ROOT, "SCCA"))),
+                      list_compartments=Mock(side_effect=lambda oid, **kw: NS(data=[comp(CHILD, scca, "Workload")] if oid == scca else [])))
+        vm = NS(id="ocid1.instance.mock", display_name="VM", lifecycle_state="RUNNING",
+                source_details=NS(source_type="bootVolume", boot_volume_id="ocid1.bootvolume.external"))
+        core = NS(list_instances=listing([vm]), get_image=Mock(side_effect=AssertionError("Source lookup forbidden")))
+        mi = NS(list_managed_instances=listing([vm]), list_managed_instance_installed_packages=Mock(side_effect=AssertionError("Package read forbidden")))
+        empty = lambda method: NS(**{method: listing([])})
+        clients = {"IdentityClient":identity,"ComputeClient":core,"ManagedInstanceClient":mi,
+                   "SoftwareSourceClient":empty("list_software_sources"),
+                   "ManagedInstanceGroupClient":empty("list_managed_instance_groups"),
+                   "LifecycleEnvironmentClient":empty("list_lifecycle_environments"),
+                   "ScheduledJobClient":empty("list_scheduled_jobs"),
+                   "ArtifactsClient":NS(list_container_repositories=listing([]),list_container_images=listing([]))}
+        def client(oci, context, ns, cls, **kw):
+            return clients[cls]
+        with tempfile.TemporaryDirectory() as d:
+            args = ["-r","us-langley-1","--inventory-only","--option-b-workload-only","--scca-root-ocid",scca,
+                    "-c",CHILD,"--non-interactive","--confirm-scope-ocid",CHILD,"--approve-scan","YES","-o",d]
+            with patch.object(m,"build_auth_context",return_value=NS(tenancy_id=ROOT,auth_label="MOCK",profile="DEFAULT")), \
+                 patch.object(m,"build_client",side_effect=client), \
+                 patch.object(m.Collection,"identities",side_effect=AssertionError("IAM forbidden")), \
+                 patch.object(m.Collection,"policies",side_effect=AssertionError("Policy forbidden")):
+                self.assertEqual(m.main(args,fake_oci()),3)
+            out = next(Path(d).iterdir())
+            plan = json.loads((out/"scan_plan.json").read_text())
+            self.assertEqual(plan["identity_scope"],[])
+            self.assertEqual(plan["policy_scope"],[])
+            self.assertEqual(plan["workloads"],[CHILD])
+            self.assertNotIn("get_boot_volume",plan["methods"])
+            self.assertIn("collection_result=PARTIAL-OWNER-EVIDENCE-REQUIRED",(out/"summary.txt").read_text())
+            with (out/"coverage.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertTrue(any(x["collection_status"]=="DEFERRED-OWNER-EVIDENCE" for x in rows))
+            core.get_image.assert_not_called()
+            mi.list_managed_instance_installed_packages.assert_not_called()
+            self.assertEqual([x.args[0] for x in identity.list_compartments.call_args_list],[scca,CHILD])
+            self.assertEqual(identity.get_compartment.call_args.args[0],scca)
+
+    def test_option_b_rejects_scope_outside_subtree(self):
+        import argparse
+        from oci_audit_sdk import resolve_scope
+        args = NS(compartment_id=["ocid1.compartment.outside"],compartment_names="",non_interactive=True)
+        with self.assertRaises(ValueError):
+            resolve_scope(args,[T])
+
+    def test_session_claims_and_remaining_lifetime(self):
+        import time
+        from oci_audit_sdk import check_session_claims, require_session_lifetime
+        self.assertGreater(check_session_claims(synthetic_token(),"ocid1.user.mock"),time.time()+900)
+        for token in [synthetic_token(seconds=899),synthetic_token(seconds=-1),synthetic_token("ocid1.user.other"),"malformed"]:
+            with self.assertRaises(ValueError):
+                check_session_claims(token,"ocid1.user.mock")
+        with self.assertRaises(ValueError):
+            require_session_lifetime(NS(auth_label="SECURITY-TOKEN",session_expires_at=int(time.time())+600))
 
 
 if __name__ == "__main__":
