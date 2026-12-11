@@ -151,6 +151,8 @@ class Tests(unittest.TestCase):
         domain_client = NS(list_users=scim([user, NS(id="u2", user_name="other", active=True)]),
             list_groups=scim([NS(id="g1", ocid="ocid1.group.test", display_name="Installers",
                                  members=[NS(value="u1")])]))
+        domain_client.list_dynamic_resource_groups = scim([NS(id="d1", ocid="ocid1.dynamicgroup.test",
+            display_name="Automation", matching_rule="ALL {instance.compartment.id = 'mock'}")])
         admin = NS(id="ocid1.user.admin", name="admin", lifecycle_state="ACTIVE")
         identity = FakeIdentity()
         identity.list_groups = listing([NS(id="ocid1.group.admin", name="Administrators")])
@@ -160,7 +162,8 @@ class Tests(unittest.TestCase):
         identity.list_domains = lambda compartment_id, **kw: NS(data=[domain] if compartment_id == CHILD else [])
         identity.list_policies = lambda compartment_id, **kw: NS(data=[
             NS(id="p1", name="parent", lifecycle_state="ACTIVE", statements=[
-                "Allow group 'Audit'/'Installers' to manage osmh-family in tenancy"])
+                "Allow group 'Audit'/'Installers' to manage osmh-family in tenancy",
+                "Allow dynamic-group 'Audit'/'Automation' to use repos in tenancy"])
             ] if compartment_id == ROOT else [])
         vm = NS(id="ocid1.instance.test", display_name="test-vm", image_id="ocid1.image.test", lifecycle_state="RUNNING")
         image = NS(id=vm.image_id, display_name="Oracle Linux", operating_system_version="9",
@@ -218,12 +221,64 @@ class Tests(unittest.TestCase):
                 members = read_rows(evidence/"installer_entitlements.csv")
                 self.assertTrue(any(x["user_id"] == user.ocid and x["authorization_status"] == "AUTHORIZED" for x in members))
                 self.assertEqual(read_rows(evidence/"collection_errors.csv"), [])
+                self.assertTrue(any(x["principal_name"] == "Audit/Automation" and x["membership_status"] == "DYNAMIC-GROUP-RULE-RESOLVED" for x in members))
                 package.software_sources = []
-                self.assertEqual(m.main(args, fake_oci()), 3)
+                self.assertEqual(m.main(args, fake_oci()), 0)
                 latest = sorted((root/"evidence").iterdir())[-1]
                 telnet = next(x for x in read_rows(latest/"software_reconciliation.csv") if x["software_name"] == "telnet")
+                self.assertEqual(read_rows(latest/"collection_errors.csv"), [])
+                self.assertEqual(read_rows(latest/"review_gaps.csv")[0]["gap_code"], "PACKAGE-PROVENANCE-UNKNOWN")
+                self.assertIn("control_result=REVIEW-REQUIRED", (latest/"summary.txt").read_text())
                 self.assertEqual(telnet["approval_status"], "UNKNOWN-PROVENANCE")
                 self.assertEqual(telnet["review_result"], "PROHIBITED-SOFTWARE")
+
+
+    def test_compute_sources_and_review_gaps(self):
+        c = m.Collection(fake_oci(), None, None)
+        def instance(id, **kw):
+            return NS(id=id, display_name=id, lifecycle_state="RUNNING", **kw)
+        calls = []
+        def get_image(image_id, **kw):
+            calls.append(image_id)
+            if image_id == "deleted-or-denied":
+                exc = RuntimeError("NotAuthorizedOrNotFound")
+                exc.status = 404
+                exc.code = "NotAuthorizedOrNotFound"
+                raise exc
+            return NS(data=NS(id=image_id, display_name="Oracle Linux"))
+        core = NS(get_image=get_image)
+        terminated = NS(id="terminated", lifecycle_state="TERMINATED")
+        c.compute_source(T, core, terminated)
+        c.compute_source(T, core, NS(id="terminating", lifecycle_state="TERMINATING"))
+        c.compute_source(T, core, instance("boot", source_details=NS(source_type="bootVolume", boot_volume_id="boot-ocid")))
+        c.compute_source(T, core, instance("source-image", source_details=NS(source_type="image", image_id="image-ocid")))
+        self.assertFalse(c.ledger.incomplete)
+        self.assertEqual(c.terminated_skipped, 2)
+        self.assertEqual(calls, ["image-ocid"])
+        self.assertEqual(c.rows["software"][0]["source_or_image_id"], "boot-ocid")
+        self.assertEqual(c.rows["software"][0]["collection_status"], "REVIEW-REQUIRED")
+        c.compute_source(T, core, instance("deleted", image_id="deleted-or-denied"))
+        self.assertTrue(c.ledger.incomplete)
+        self.assertEqual(len(c.ledger.errors), 1)
+        self.assertEqual(c.rows["software"][-1]["source_or_image_id"], "deleted-or-denied")
+        c.package_covered.add("source-image")
+        c.host_gaps()
+        self.assertEqual(len(c.ledger.errors), 1)
+        self.assertEqual(sum(x["gap_code"] == "HOST-INVENTORY-NOT-VERIFIED" for x in c.review_gaps), 2)
+        self.assertEqual(len([x for x in c.rows["controls"] if x["control_type"] == "OSMH-INVENTORY-COVERAGE"]), 3)
+
+    def test_dynamic_group_resolution(self):
+        row = dict(identity_system="OCI-IDENTITY-DOMAIN", principal_type="DYNAMIC_GROUP",
+                   principal_id="ocid1.dynamicgroup.test", principal_name="Audit/Automation",
+                   membership_detail="ALL {instance.compartment.id = 'mock'}", collection_status="OK")
+        classic = dict(row, identity_system="OCI-CLASSIC", principal_name="Automation")
+        for principal in ("Audit/Automation", "id ocid1.dynamicgroup.test"):
+            found, status = r.entitlement_members("DYNAMIC_GROUP", principal, [row, classic])
+            self.assertEqual(found, [row])
+            self.assertEqual(status, "DYNAMIC-GROUP-RULE-RESOLVED")
+        for invalid in ([row, dict(row, principal_id="other")], [dict(row, membership_detail="")]):
+            self.assertEqual(r.entitlement_members("DYNAMIC_GROUP", "Audit/Automation", invalid)[1],
+                             "DYNAMIC-GROUP-NOT-RESOLVED")
 
 
 if __name__ == "__main__":
