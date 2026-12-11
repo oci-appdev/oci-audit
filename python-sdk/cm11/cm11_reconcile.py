@@ -922,6 +922,8 @@ def main(argv=None) -> int:
                 approval_status = "EXPIRED"
             approval_note = "Exact/pattern baseline match" if approval_status == "APPROVED" else f"Baseline status is {approval_status}"
 
+        if software.get("software_type") == "OS_PACKAGE" and software.get("repository_or_publisher") == "UNKNOWN-PROVENANCE":
+            approval_status, approval, approval_note = "UNKNOWN-PROVENANCE", {}, "Package source is unknown; manual review required"
         restrictions = [row for row in restricted_rows if software_matches(row, software)]
         if inventory_only:
             restriction_status = "SKIPPED-INVENTORY-ONLY"
@@ -959,6 +961,9 @@ def main(argv=None) -> int:
         elif restriction_status == "RESTRICTED-MATCH":
             output["review_result"] = "RESTRICTED-SOFTWARE-REVIEW"
             output["review_note"] = "Verify the restriction, approved exception and technical control"
+        elif approval_status == "UNKNOWN-PROVENANCE":
+            output["review_result"] = "UNKNOWN-PACKAGE-PROVENANCE"
+            output["review_note"] = approval_note
         elif approval_status == "APPROVED":
             output["review_result"] = "APPROVED-SOFTWARE"
             output["review_note"] = approval_note
