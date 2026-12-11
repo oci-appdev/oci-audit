@@ -1,11 +1,6 @@
 name: CM11 V2 pinned SDK verification
 on:
   pull_request:
-    paths:
-      - 'python-sdk/cm11/**'
-      - 'lib/oci_audit_sdk.py'
-      - 'requirements-oci-sdk.txt'
-      - '.github/workflows/cm11-sdk-v2.yml'
   push:
     branches:
       - cm11-sdk-v2
