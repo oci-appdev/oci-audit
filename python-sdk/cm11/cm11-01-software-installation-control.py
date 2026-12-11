@@ -25,7 +25,7 @@ import cm11_reconcile as reconcile
 METHODS = {
     "get_compartment", "list_compartments", "list_policies", "list_groups",
     "list_users", "list_user_group_memberships", "list_dynamic_groups",
-    "list_domains", "list_instances", "get_image", "list_managed_instances",
+    "list_domains", "list_dynamic_resource_groups", "list_instances", "get_image", "list_managed_instances",
     "list_managed_instance_installed_packages", "list_software_sources",
     "list_managed_instance_groups", "list_lifecycle_environments",
     "list_scheduled_jobs", "list_container_repositories", "list_container_images",
@@ -123,6 +123,13 @@ class Collection:
         self.rows = {k: [] for k in FIELDS}
         self.compute = []
         self.package_covered = set()
+        self.review_gaps = []
+        self.terminated_skipped = 0
+
+    def gap(self, target, code, obj, note, detail=""):
+        self.review_gaps.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
+            gap_code=code, resource_id=ident(obj), resource_name=name(obj), detail=detail,
+            required_evidence=note))
 
     def read(self, target, client, method, *args, scim=False, label=None, **kwargs):
         service = label or method
@@ -212,6 +219,15 @@ class Collection:
                     continue
                 if client is None:
                     continue
+                dynamic = self.read(ds, client, "list_dynamic_resource_groups", scim=True,
+                                    attributes="id,ocid,displayName,matchingRule")
+                for group in dynamic or []:
+                    gid, gn, rule = ident(group), name(group), val(group, "matching_rule")
+                    if not gid or not gn or not rule:
+                        self.ledger.failed(ds, "domain dynamic group", ValueError("Missing dynamic group ID, name or rule"))
+                        continue
+                    self.member("OCI-IDENTITY-DOMAIN", gid, dname + "/" + gn, domain=dname,
+                                kind="DYNAMIC_GROUP", detail=str(rule))
                 du = self.read(ds, client, "list_users", scim=True, attributes="id,ocid,userName,active,groups")
                 dg = self.read(ds, client, "list_groups", scim=True, attributes="id,ocid,displayName,members")
                 if dg is None:
@@ -278,28 +294,65 @@ class Collection:
             resource_type=kind, resource_id=ident(resource), resource_name=name(resource),
             software_type=stype, **fields))
 
+    def compute_source(self, target, core, instance):
+        lifecycle = str(val(instance, "lifecycle_state"))
+        if lifecycle in {"TERMINATING", "TERMINATED"}:
+            self.terminated_skipped += 1
+            self.control(target, "COMPUTE-EXCLUDED", instance, lifecycle,
+                         "Excluded from current software inventory; retain lifecycle evidence")
+            return
+        if not ident(instance) or not lifecycle:
+            self.ledger.failed(target, "Compute instance identity", ValueError("Missing instance ID or lifecycle"))
+            return
+        self.compute.append((target, instance))
+        source = getattr(instance, "source_details", None)
+        source_type = str(val(source, "source_type"))
+        boot_id = str(val(source, "boot_volume_id"))
+        source_image = str(val(source, "image_id"))
+        legacy_image = str(val(instance, "image_id"))
+        image_id = source_image or legacy_image
+        if source_type == "bootVolume":
+            self.control(target, "COMPUTE-LAUNCH-SOURCE", instance, lifecycle,
+                         "Boot-volume launch source does not prove original or currently installed software",
+                         source_type=source_type, boot_volume_id=boot_id)
+            self.gap(target, "BOOT-VOLUME-PROVENANCE", instance,
+                     "Obtain approved boot-volume lineage and current host inventory", boot_id)
+            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                          software_name="UNKNOWN-BOOT-VOLUME-PROVENANCE", source_or_image_id=boot_id,
+                          management_status=lifecycle, collection_status="REVIEW-REQUIRED",
+                          collection_error="Boot-volume source recorded; image provenance not established")
+            return
+        if not image_id or (source_type and source_type != "image"):
+            self.gap(target, "UNKNOWN-COMPUTE-SOURCE", instance,
+                     "Obtain launch-source and current host evidence", source_type)
+            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                          software_name="UNKNOWN-IMAGE-PROVENANCE", management_status=lifecycle,
+                          collection_status="REVIEW-REQUIRED", collection_error="No supported image source returned")
+            return
+        try:
+            image = sdk_get(self.oci, core, "get_image", METHODS, image_id).data
+            required(ident(image), "image identity")
+            self.ledger.ok(target, "get_image:" + ident(instance), 1)
+            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                software_name=name(image), software_version=val(image, "operating_system_version"),
+                repository_or_publisher=val(image, "operating_system"), source_or_image_id=image_id,
+                lifecycle_state=val(image, "lifecycle_state"), management_status=lifecycle, collection_status="OK")
+            self.control(target, "COMPUTE-IMAGE-PINNING", instance, lifecycle,
+                         "Boot image is not proof of currently installed software", image_id=image_id)
+        except Exception as exc:
+            # A 404 can mean unauthorized or not found. Never infer deletion from it.
+            self.ledger.failed(target, "get_image:" + ident(instance), exc)
+            self.gap(target, "IMAGE-LOOKUP-UNRESOLVED", instance,
+                     "Confirm image deletion or read permission with image owner; retain launch image OCID", image_id)
+            self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                          software_name=image_id, source_or_image_id=image_id, management_status=lifecycle,
+                          collection_status="ERROR", collection_error=error_record(exc)["message"])
+
     def workloads(self, target):
         core = self.client(target, "core", "ComputeClient")
         if core:
             for instance in self.read(target, core, "list_instances", target.ocid) or []:
-                self.compute.append((target, instance))
-                image_id = val(instance, "image_id")
-                try:
-                    required(image_id, "instance image ID; boot-volume source may require manual review")
-                    image = sdk_get(self.oci, core, "get_image", METHODS, image_id).data
-                    required(ident(image), "image identity")
-                    self.ledger.ok(target, "get_image:" + ident(instance), 1)
-                    self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
-                        software_name=name(image), software_version=val(image, "operating_system_version"),
-                        repository_or_publisher=val(image, "operating_system"), source_or_image_id=image_id,
-                        lifecycle_state=val(image, "lifecycle_state"), management_status=val(instance, "lifecycle_state"),
-                        collection_status="OK")
-                    self.control(target, "COMPUTE-IMAGE-PINNING", instance, str(val(instance, "lifecycle_state")),
-                                 "Boot image is not proof of currently installed software", image_id=image_id)
-                except Exception as exc:
-                    self.ledger.failed(target, "get_image:" + ident(instance), exc)
-                    self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
-                        software_name=image_id, collection_status="ERROR", collection_error=error_record(exc)["message"])
+                self.compute_source(target, core, instance)
         mi = self.client(target, "os_management_hub", "ManagedInstanceClient")
         if mi:
             for instance in self.read(target, mi, "list_managed_instances", compartment_id=target.ocid) or []:
@@ -319,7 +372,8 @@ class Collection:
                                  "Successful installed package list", count=len(packages))
                 for pkg in packages or []:
                     if not any(name(s) for s in (val(pkg, "software_sources") or [])):
-                        self.ledger.failed(target, "package provenance:" + mid, ValueError("Package source not exposed; review required"))
+                        self.gap(target, "PACKAGE-PROVENANCE-UNKNOWN", instance,
+                                 "Obtain approved source and package installation records", str(name(pkg)) + " " + str(val(pkg, "version")))
                     if not name(pkg) or not val(pkg, "version"):
                         self.ledger.failed(target, "package identity:" + mid, ValueError("Missing name/version"))
                         continue
@@ -361,8 +415,11 @@ class Collection:
     def host_gaps(self):
         for target, instance in self.compute:
             if ident(instance) not in self.package_covered:
-                self.ledger.failed(target, "host package coverage:" + ident(instance),
-                                   ValueError("Authoritative host inventory not verified"))
+                self.gap(target, "HOST-INVENTORY-NOT-VERIFIED", instance,
+                         "Obtain host package inventory or approved alternate platform evidence")
+            self.control(target, "OSMH-INVENTORY-COVERAGE", instance,
+                         "VERIFIED" if ident(instance) in self.package_covered else "NOT-VERIFIED",
+                         "Exact successful OSMH package collection match; missing match is a review gap, not proof of absence")
 
 
 def raw_csv(path, columns, rows):
@@ -417,7 +474,7 @@ def main(argv=None, oci_module=None):
         out = Path(args.output_dir).expanduser().resolve() / ("cm11-v2-" + stamp)
         print_scan_plan("CM11 V2", "CM11-01-SDK", "CM-11 / CM-11(1)", args, context, selected,
                         targets, METHODS, [str(out / f) for f in list(OUTPUTS.values()) +
-                        ["coverage.csv", "collection_errors.csv", "scan_plan.json"]],
+                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "scan_plan.json"]],
                         "Restricted identity, policies and software data; no credential material; never commit live evidence.")
         print("GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
         for item in catalog:
@@ -446,6 +503,9 @@ def main(argv=None, oci_module=None):
         # Preserve every structured error field returned by the shared helper.
         error_columns = list(dict.fromkeys(ERRORS + [key for row in c.ledger.errors for key in row]))
         write_csv(str(out / "collection_errors.csv"), error_columns, c.ledger.errors)
+        write_csv(str(out / "review_gaps.csv"),
+                  ["compartment_ocid", "compartment_name", "gap_code", "resource_id", "resource_name", "detail", "required_evidence"],
+                  c.review_gaps)
         with tempfile.TemporaryDirectory(prefix="cm11-raw-", dir=out) as work:
             recon_args = []
             for key, fields in FIELDS.items():
@@ -462,6 +522,14 @@ def main(argv=None, oci_module=None):
             if reconcile.main(recon_args) != 0:
                 return 3
         summary = dict(line.split("=", 1) for line in (out / "summary.txt").read_text().splitlines() if "=" in line)
+        from collections import Counter
+        counts = Counter(row["gap_code"] for row in c.review_gaps)
+        summary.update({"review_gaps": len(c.review_gaps), "terminated_skipped": c.terminated_skipped,
+                        "collection_errors": len(c.ledger.errors),
+                        "collection_result": "INCOMPLETE" if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else "COMPLETE",
+                        "control_result": "REVIEW-REQUIRED"})
+        summary.update({"gap_" + key.lower().replace("-", "_"): count for key, count in sorted(counts.items())})
+        write_private_text(str(out / "summary.txt"), "".join(f"{key}={value}\n" for key, value in summary.items()))
         print("Evidence:", out, "\nCollection only; manual control evidence and reviewer approval required.")
         return 3 if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else 0
     except Exception as exc:
