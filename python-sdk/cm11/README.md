@@ -1,5 +1,7 @@
 # CM11 V2 — Software Installation Control (canonical cutover candidate)
 
+**Source publication update — 2026-12-11:** At the user's explicit direction, PR #3 was merged to main at `57c97878dcd193ccca5242f0fc42704d613ad3be`, preserving reviewed collector revision `000636f402be72c96f2bfe056837a53811f6172f` (exact-head SDK verification 48836410957 and full regression 48836411009 passed; 22/22 CM11 tests). This is a source-publication exception to the earlier pre-merge gate, not operational acceptance or deployment. F07–F09 remain NOT-RUN/open; 6/9 corrective items addressed. No OCI/AD operations or configuration changes, new credentials, policy changes, or scheduled-job cutover are authorized. Legacy entry points fail closed; do not automatically switch jobs to this revision. All prior references to draft/unmerged status are historical. Live acceptance and migration review remain prerequisites to operational use.
+
 Status: Option B read-only split audit candidate. **NO changes to OCI or AD.** Start with [controlling Option B decision](OPTION-B-READ-ONLY-AUDIT.md). Earlier mission-owner design notes below are historical, superseded for this audit. Existing authorized owners run the full collector; auditor is Console-first with optional bounded SDK inventory only if already authorized. F07–F09 remain NOT-RUN.
 
 ## Run (approved nonproduction or restricted audit environment)
@@ -63,7 +65,7 @@ Independent review follow-up (F04): added generated BlockstorageClient.get_boot_
 
 See [image deletion disposition and boot-volume lineage](IMAGE-DISPOSITIONS.md).
 
-## F07 federation design verification
+## F07 federation design verification (historical; superseded by Option B)
 
 F07 design verification (2026-12-11): jvnstudio/scca commit 5001da3e41cf1da0bca1cf00cf582bf003b01da1, Stack 02 AD group manifest and Stack 03 policy locals identify Compliance-Auditors as the intended nonprivileged on-prem AD sourced compliance role. Security-Auditors is separate. Stack 04 requires AD_SYNC, disables all five JIT provisioning/group switches and correlates SAML NameID to unique primary email. Actual deployed group SID/GUID, OCI group/domain OCIDs, Bridge sync, IdP settings, user membership, MFA and revocation remain unverified. Added AD-FEDERATION-VERIFICATION.md and nine NOT-RUN evidence rows. Shared SDK helper does not support federated security-token auth; F08 must validate or implement an approved user-bound signing method, not substitute admin/instance credentials. Stack 03 home-tree policy does not explicitly cover OSMH package read, image read or broader directory/ancestor visibility; inspect volumes may already be covered in the home tree. F07 design package complete; live F07 remains open. Corrective backlog remains 6/9 (67%); F08, F09 and scheduled-job migration acceptance remain mandatory merge gates. No deployment or identity changes.
 
