@@ -81,6 +81,8 @@ python3 cm08-01/cm08-01-component-inventory.py --selfcheck
 python3 cm11-01/cm11-01-software-installation-control.py --selfcheck
 python3 si04-01-siem-crowdstrike-forwarding.py --selfcheck
 python3 python-sdk/environment-gap-analysis/oci-network-gap-analysis.py --selfcheck
+python3 python-sdk/cm11/cm11-01-software-installation-control.py --selfcheck
+python3 python-sdk/cm11/tests/test_cm11_v2.py
 bash tests/test-cp09-03.sh
 bash tests/test-sc8-safety.sh
 bash tests/test-sc08-02-in-transit-encryption.sh
