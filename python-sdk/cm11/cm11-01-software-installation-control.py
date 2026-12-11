@@ -507,13 +507,14 @@ def raw_csv(path, columns, rows):
 
 
 def main(argv=None, oci_module=None):
-    p = add_standard_arguments(argparse.ArgumentParser(description=__doc__))
+    p = add_standard_arguments(argparse.ArgumentParser(description=__doc__), allow_security_token=True)
     p.add_argument("-i", "--select-scope", action="store_true")
     p.add_argument("--inventory-only", action="store_true")
     p.add_argument("-u", "--authorized-input", default="")
     p.add_argument("-a", "--approved-input", default="")
     p.add_argument("-x", "--restricted-input", default="")
     p.add_argument("--image-dispositions", default="", help="Approved image-deletion disposition CSV; optional")
+    p.add_argument("--expected-auditor-ocid", default="", help="Expected user OCID for witnessed security-token auditor run (not proof of signer identity)")
     args = p.parse_args(argv)
     if args.selfcheck:
         if not selfcheck_allowlist(METHODS, "CM11 V2"):
@@ -522,6 +523,13 @@ def main(argv=None, oci_module=None):
         return 0
     try:
         validate_argument_combination(args)
+        if args.auth == "security-token":
+            if args.profile == "DEFAULT":
+                raise ValueError("Security-token audit requires a dedicated named session profile (-p)")
+            if not args.expected_auditor_ocid.startswith("ocid1.user.") or any(ch.isspace() for ch in args.expected_auditor_ocid):
+                raise ValueError("Security-token audit requires --expected-auditor-ocid with the approved user OCID")
+        elif args.expected_auditor_ocid:
+            raise ValueError("--expected-auditor-ocid requires --auth security-token")
         if args.select_scope and (args.compartment_id or args.compartment_names or args.non_interactive):
             raise ValueError("Interactive scope cannot be combined with explicit or automation scope")
         inputs = [args.authorized_input, args.approved_input, args.restricted_input]
@@ -560,6 +568,9 @@ def main(argv=None, oci_module=None):
         print("Input paths:", inputs, "Inventory only:", args.inventory_only)
         print("Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
         print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "rows:", len(dispositions))
+        if args.auth == "security-token":
+            print("Expected auditor OCID (operator-declared, not authenticated identity):", args.expected_auditor_ocid)
+            print("Independent OCI Audit principal verification is required for F08 acceptance.")
         require_final_approval(args, targets)
     except (Exception, KeyboardInterrupt) as exc:
         print("CM11 startup/refusal:", error_record(exc)["message"], file=sys.stderr)
@@ -569,6 +580,8 @@ def main(argv=None, oci_module=None):
         write_private_text(str(out / "scan_plan.json"), json.dumps({
             "version": "2.0.0-dev", "region": args.region, "timestamp": stamp,
             "auth": context.auth_label, "profile": context.profile,
+            "expected_auditor_ocid": args.expected_auditor_ocid,
+            "auditor_identity_verification": "PENDING-INDEPENDENT-REVIEW" if args.auth == "security-token" else "NOT-REQUESTED",
             "selected": selected.ocid, "workloads": [x.ocid for x in targets],
             "identity_scope": [x.ocid for x in catalog], "policy_scope": [x.ocid for x in policy_scopes],
             "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(METHODS),
