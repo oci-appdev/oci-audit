@@ -64,3 +64,7 @@ Stack 03 Compliance-Auditors grants inspect all-resources, read audit-events, in
 ## 6. Acceptance record
 
 Use federation-verification-template.csv in restricted storage; all test rows start NOT-RUN. Attach exact evidence references, capture times, SHA-256 hashes and owner/reviewer decisions. An approved design, mock CI, console sign-in, or successful IAM-owner collection is not proof of the actual auditor's effective access. F07 stays open until witnessed live evidence and sign-off. F08 and F09, including explicit scheduled-job migration approval, remain mandatory merge gates for PR #3.
+
+## F08 implementation update (2026-12-11)
+
+The previously identified missing authentication mode is addressed in the CM11 branch by opt-in security-token support. See [F08 RBAC runbook](AUDITOR-RBAC-VERIFICATION.md). Actual session issuance, signer identity, all service reads and effective access remain unverified. Oracle's operation reference requires read instances for ListInstances and only inspect instance-images for GetImage; the F08 runbook supersedes the earlier proposed image-read/instance-inspect assumptions.
