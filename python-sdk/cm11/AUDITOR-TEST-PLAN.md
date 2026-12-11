@@ -4,7 +4,7 @@ Status: proposed test plan; no tenancy policy, AD membership, role or federation
 
 ## Identity and access
 
-Confirm the actual on-prem AD group with the directory and OCI IAM owners. Record its exact group name/identifier, mapped OCI identity domain/group, federation rules, scope, reviewer, and test account. Do not assume any particular existing group name. Do not assign Administrators or an installer group. Use a dedicated test auditor and approved least-privilege read access. OCI access and Identity Domains directory access are separate boundaries; verify both and avoid broad identity-domain administrator roles.
+Confirm the actual deployed mapping for the SCCA design's `Compliance-Auditors` group with directory and OCI IAM owners. SCCA design requires AD_SYNC, not JIT; see [F07 runbook](AD-FEDERATION-VERIFICATION.md). Record its exact group name/identifier, mapped OCI identity domain/group, federation rules, scope, reviewer, and test account. Do not assume any particular existing group name. Do not assign Administrators or an installer group. Use a dedicated test auditor and approved least-privilege read access. OCI access and Identity Domains directory access are separate boundaries; verify both and avoid broad identity-domain administrator roles.
 
 Review these generated read calls with the IAM owner and derive the minimal policy statements for the actual realm and service availability:
 
@@ -13,7 +13,7 @@ Review these generated read calls with the IAM owner and derive the minimal poli
 | Scope and inherited policies | get_compartment, list_compartments, list_policies |
 | Classic IAM | list_users, list_groups, list_user_group_memberships, list_dynamic_groups |
 | Identity Domains | list_domains; SCIM list_users/list_groups/list_dynamic_resource_groups |
-| Compute | list_instances, get_image |
+| Compute and boot volume lineage | list_instances, get_image, get_boot_volume |
 | OSMH | list_managed_instances, list_managed_instance_installed_packages, list_software_sources, list_managed_instance_groups, list_lifecycle_environments, list_scheduled_jobs |
 | OCIR | list_container_repositories, list_container_images |
 
@@ -32,3 +32,5 @@ F02–F05: verify known review gaps produce review_gaps.csv and summary counts w
 ## F04 follow-up and mandatory merge gate
 
 Validate GetBootVolume using inspect volumes in the approved source compartment; test known image-derived boot volumes, missing image ID, denied volume read, confirmed deleted source, ambiguous 404 without disposition, and non-404 denial despite a disposition. Compare against owner-approved source evidence and retain original 404 details. F09 live GovCloud validation with the actual auditor identity, known-object comparison, and explicit approval of legacy job migration is mandatory before merging PR #3. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md).
+
+F07: use the nine-test federation-verification-template.csv record and verify the actual auditor's user-bound SDK authentication. Shared SDK helper currently does not support federated session tokens; F08 must close that gap if required. No administrative credential substitution.
