@@ -1,0 +1,460 @@
+#!/usr/bin/env python3
+"""CM11 V2: read-only OCI SDK evidence; never an effective-permissions decision."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "lib"))
+from oci_audit_sdk import (
+    ScopeItem, Ledger, ScanRefused, add_standard_arguments, build_auth_context,
+    build_client, confirm_targets_interactively, error_record, iso, load_oci,
+    print_scan_plan, require_final_approval, resolve_scope, sdk_get, sdk_list,
+    sdk_scim_list, selfcheck_allowlist, utc_now, validate_argument_combination,
+    write_csv, write_private_text,
+)
+import cm11_reconcile as reconcile
+
+METHODS = {
+    "get_compartment", "list_compartments", "list_policies", "list_groups",
+    "list_users", "list_user_group_memberships", "list_dynamic_groups",
+    "list_domains", "list_instances", "get_image", "list_managed_instances",
+    "list_managed_instance_installed_packages", "list_software_sources",
+    "list_managed_instance_groups", "list_lifecycle_environments",
+    "list_scheduled_jobs", "list_container_repositories", "list_container_images",
+}
+FIELDS = {
+    "software": "compartment_id,compartment_name,resource_type,resource_id,resource_name,software_type,software_name,software_version,architecture,repository_or_publisher,artifact_digest,source_or_image_id,software_time,software_time_basis,lifecycle_state,management_status,defined_tags,freeform_tags,collection_status,collection_error",
+    "policies": "attachment_compartment_id,attachment_compartment_name,policy_id,policy_name,policy_lifecycle_state,statement_index,statement,evidence_source,collection_status,collection_error",
+    "membership": "identity_system,domain_name,principal_type,principal_id,principal_name,user_id,user_name,user_lifecycle_state,membership_detail,collection_status,collection_error",
+    "controls": "compartment_id,compartment_name,control_type,resource_id,resource_name,control_status,scope,configuration,evidence_interpretation,collection_status,collection_error",
+}
+OUTPUTS = {
+    "software-out": "software_inventory.csv", "installer-template-out": "authorized_installer_template.csv",
+    "entitlement-out": "installer_entitlements.csv", "approved-template-out": "approved_software_template.csv",
+    "reconciliation-out": "software_reconciliation.csv", "restricted-out": "restricted_findings.csv",
+    "controls-out": "technical_controls.csv", "policies-out": "iam_policy_statements.csv",
+    "membership-out": "identity_membership.csv", "sources-out": "input_provenance.csv",
+    "summary-out": "summary.txt",
+}
+COVERAGE = "compartment_ocid,compartment_name,service,assets_found,collection_status,collection_error".split(",")
+ERRORS = "compartment_ocid,compartment_name,service,status,http_status,service_code,opc_request_id,message".split(",")
+
+
+def val(obj, *names):
+    for name in names:
+        value = getattr(obj, name, None)
+        if value is not None and value != "":
+            return value
+    return ""
+
+
+def ident(obj):
+    return str(val(obj, "ocid", "id"))
+
+
+def name(obj):
+    return str(val(obj, "display_name", "name", "user_name"))
+
+
+def required(value, label):
+    if not value:
+        raise ValueError("Missing required " + label)
+    return value
+
+
+def endpoint(domain):
+    p = urlparse(str(val(domain, "url")))
+    if p.scheme != "https" or not p.hostname or p.username or p.password or p.query or p.fragment:
+        raise ValueError("Invalid Identity Domain HTTPS endpoint")
+    return "https://" + p.netloc + p.path.rstrip("/")
+
+
+def strict_list(oci, client, method, *args, **kwargs):
+    rows, response = sdk_list(oci, client, method, METHODS, *args, **kwargs)
+    data = getattr(response, "data", None)
+    if not isinstance(data, list) and not isinstance(getattr(data, "items", None), list):
+        raise ValueError(method + " returned an unexpected collection shape")
+    return rows
+
+
+def discover(oci, identity, tenancy):
+    root = sdk_get(oci, identity, "get_compartment", METHODS, tenancy).data
+    required(val(root, "name"), "tenancy name")
+    catalog = [ScopeItem(tenancy, root.name, "TENANCY")]
+    parents = {}
+    for item in strict_list(oci, identity, "list_compartments", tenancy,
+                            compartment_id_in_subtree=True, access_level="ANY", lifecycle_state="ACTIVE"):
+        oid = required(ident(item), "compartment OCID")
+        if not oid.startswith("ocid1.compartment."):
+            raise ValueError("Unexpected compartment OCID")
+        if oid in parents:
+            raise ValueError("Duplicate compartment OCID")
+        parents[oid] = required(val(item, "compartment_id"), "parent compartment OCID")
+        catalog.append(ScopeItem(oid, required(name(item), "compartment name"), "COMPARTMENT"))
+    return catalog, parents
+
+
+def ancestors(catalog, parents, targets):
+    by_id = {x.ocid: x for x in catalog}
+    ids = {catalog[0].ocid}
+    for target in targets:
+        current, seen = target.ocid, set()
+        while current != catalog[0].ocid:
+            if current in seen or current not in parents or current not in by_id:
+                raise ValueError("Unresolved or cyclic policy ancestor: " + current)
+            seen.add(current)
+            ids.add(current)
+            current = parents[current]
+    return [x for x in catalog if x.ocid in ids]
+
+
+class Collection:
+    def __init__(self, oci, context, identity):
+        self.oci, self.context, self.identity = oci, context, identity
+        self.ledger = Ledger()
+        self.rows = {k: [] for k in FIELDS}
+        self.compute = []
+        self.package_covered = set()
+
+    def read(self, target, client, method, *args, scim=False, label=None, **kwargs):
+        service = label or method
+        try:
+            if scim:
+                rows, _ = sdk_scim_list(self.oci, client, method, METHODS, **kwargs)
+                keys = [required(val(x, "id"), "SCIM id") for x in rows]
+                if len(set(keys)) != len(keys):
+                    raise ValueError("Duplicate SCIM resource IDs")
+            else:
+                rows = strict_list(self.oci, client, method, *args, **kwargs)
+            self.ledger.ok(target, service, len(rows))
+            return rows
+        except Exception as exc:
+            self.ledger.failed(target, service, exc)
+            return None
+
+    def client(self, target, namespace, klass, **kwargs):
+        try:
+            return build_client(self.oci, self.context, namespace, klass, **kwargs)
+        except Exception as exc:
+            self.ledger.failed(target, klass, exc)
+            return None
+
+    def member(self, system, group_id, group_name, user=None, domain="", kind="GROUP", detail="", status="OK"):
+        self.rows["membership"].append(dict(
+            identity_system=system, domain_name=domain, principal_type=kind,
+            principal_id=group_id, principal_name=group_name,
+            user_id=ident(user), user_name=str(val(user, "user_name", "name")),
+            user_lifecycle_state=str(val(user, "lifecycle_state")) or
+                ("ACTIVE" if val(user, "active") is True else "INACTIVE" if val(user, "active") is False else ""),
+            membership_detail=detail, collection_status=status,
+        ))
+
+    def identities(self, catalog):
+        root = catalog[0]
+        groups = self.read(root, self.identity, "list_groups", root.ocid)
+        users = self.read(root, self.identity, "list_users", root.ocid)
+        user_map = {ident(u): u for u in users or []}
+        for group in groups or []:
+            gid, gname = ident(group), name(group)
+            if not gid or not gname:
+                self.ledger.failed(root, "classic group identity", ValueError("Missing group ID/name"))
+                continue
+            memberships = self.read(root, self.identity, "list_user_group_memberships", root.ocid,
+                                    group_id=gid, label="list_user_group_memberships:" + gid)
+            if memberships is None or users is None:
+                self.member("OCI-CLASSIC", gid, gname, status="ERROR")
+                continue
+            if not memberships:
+                self.member("OCI-CLASSIC", gid, gname, detail="EMPTY-GROUP")
+            for membership in memberships:
+                uid = val(membership, "user_id")
+                if uid not in user_map:
+                    self.ledger.failed(root, "classic membership", ValueError("Unresolved classic user ID"))
+                    self.member("OCI-CLASSIC", gid, gname, detail="UNRESOLVED-USER", status="ERROR")
+                else:
+                    self.member("OCI-CLASSIC", gid, gname, user_map[uid], detail="DIRECT")
+        for group in self.read(root, self.identity, "list_dynamic_groups", root.ocid) or []:
+            self.member("OCI-CLASSIC", ident(group), name(group), kind="DYNAMIC_GROUP",
+                        detail=str(val(group, "matching_rule")))
+        seen = set()
+        for target in catalog:
+            for domain in self.read(target, self.identity, "list_domains", target.ocid) or []:
+                did, dname = ident(domain), name(domain)
+                if not did or not dname:
+                    self.ledger.failed(target, "domain identity", ValueError("Missing domain ID/name"))
+                    continue
+                if did in seen:
+                    continue
+                seen.add(did)
+                self.control(target, "IDENTITY-DOMAIN", domain, str(val(domain, "lifecycle_state")),
+                             "Domain directory evidence; on-prem AD mapping requires separate validation")
+                if val(domain, "lifecycle_state") != "ACTIVE":
+                    continue
+                ds = ScopeItem(did, dname, "IDENTITY-DOMAIN")
+                try:
+                    client = self.client(ds, "identity_domains", "IdentityDomainsClient", service_endpoint=endpoint(domain))
+                except Exception as exc:
+                    self.ledger.failed(ds, "domain endpoint", exc)
+                    continue
+                if client is None:
+                    continue
+                du = self.read(ds, client, "list_users", scim=True, attributes="id,ocid,userName,active,groups")
+                dg = self.read(ds, client, "list_groups", scim=True, attributes="id,ocid,displayName,members")
+                if dg is None:
+                    continue
+                lookup = {}
+                for u in du or []:
+                    for key in (val(u, "id"), val(u, "ocid")):
+                        if key:
+                            lookup[key] = u
+                for g in dg:
+                    gid, gn = ident(g), name(g)
+                    qualified = dname + "/" + gn
+                    members = getattr(g, "members", None)
+                    if not gid or not gn or du is None or members is None:
+                        self.ledger.failed(ds, "domain group membership:" + gid,
+                                           ValueError("Missing group identity or explicit members array"))
+                        self.member("OCI-IDENTITY-DOMAIN", gid, qualified, domain=dname, status="ERROR")
+                        continue
+                    if not members:
+                        self.member("OCI-IDENTITY-DOMAIN", gid, qualified, domain=dname, detail="EMPTY-GROUP")
+                    for m in members:
+                        uid = val(m, "value")
+                        u = lookup.get(uid)
+                        if u is None:
+                            self.ledger.failed(ds, "domain group membership:" + gid,
+                                               ValueError("Unresolved or nested SCIM membership; manual review required"))
+                            self.member("OCI-IDENTITY-DOMAIN", gid, qualified, domain=dname, status="ERROR")
+                        else:
+                            self.member("OCI-IDENTITY-DOMAIN", gid, qualified, u, domain=dname, detail="SCIM-DIRECT")
+
+    def policies(self, scopes):
+        for target in scopes:
+            for p in self.read(target, self.identity, "list_policies", target.ocid) or []:
+                if val(p, "lifecycle_state") != "ACTIVE":
+                    continue
+                statements = getattr(p, "statements", None)
+                if not ident(p) or not isinstance(statements, list):
+                    self.ledger.failed(target, "policy statements", ValueError("Invalid policy identity/statements"))
+                    continue
+                for i, statement in enumerate(statements, 1):
+                    self.rows["policies"].append(dict(
+                        attachment_compartment_id=target.ocid, attachment_compartment_name=target.name,
+                        policy_id=ident(p), policy_name=name(p), policy_lifecycle_state="ACTIVE",
+                        statement_index=i, statement=statement, evidence_source="OCI-API", collection_status="OK"))
+        root = scopes[0]
+        self.rows["policies"].append(dict(
+            attachment_compartment_id=root.ocid, attachment_compartment_name=root.name,
+            policy_id="ORACLE-BUILTIN-ADMINISTRATORS", policy_name="Administrators built-in grant",
+            policy_lifecycle_state="ACTIVE", statement_index=1,
+            statement="Allow group Administrators to manage all-resources in tenancy",
+            evidence_source="ORACLE-DOCUMENTATION-BUILTIN", collection_status="DOCUMENTED"))
+
+    def control(self, target, kind, obj, state, note, **config):
+        self.rows["controls"].append(dict(compartment_id=target.ocid, compartment_name=target.name,
+            control_type=kind, resource_id=ident(obj), resource_name=name(obj), control_status=state,
+            scope=target.ocid, configuration=json.dumps(config, default=str), evidence_interpretation=note,
+            collection_status="OK"))
+
+    def software(self, target, kind, resource, stype, **fields):
+        self.rows["software"].append(dict(compartment_id=target.ocid, compartment_name=target.name,
+            resource_type=kind, resource_id=ident(resource), resource_name=name(resource),
+            software_type=stype, **fields))
+
+    def workloads(self, target):
+        core = self.client(target, "core", "ComputeClient")
+        if core:
+            for instance in self.read(target, core, "list_instances", target.ocid) or []:
+                self.compute.append((target, instance))
+                image_id = val(instance, "image_id")
+                try:
+                    required(image_id, "instance image ID; boot-volume source may require manual review")
+                    image = sdk_get(self.oci, core, "get_image", METHODS, image_id).data
+                    required(ident(image), "image identity")
+                    self.ledger.ok(target, "get_image:" + ident(instance), 1)
+                    self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                        software_name=name(image), software_version=val(image, "operating_system_version"),
+                        repository_or_publisher=val(image, "operating_system"), source_or_image_id=image_id,
+                        lifecycle_state=val(image, "lifecycle_state"), management_status=val(instance, "lifecycle_state"),
+                        collection_status="OK")
+                    self.control(target, "COMPUTE-IMAGE-PINNING", instance, str(val(instance, "lifecycle_state")),
+                                 "Boot image is not proof of currently installed software", image_id=image_id)
+                except Exception as exc:
+                    self.ledger.failed(target, "get_image:" + ident(instance), exc)
+                    self.software(target, "ComputeInstance", instance, "COMPUTE_BOOT_IMAGE",
+                        software_name=image_id, collection_status="ERROR", collection_error=error_record(exc)["message"])
+        mi = self.client(target, "os_management_hub", "ManagedInstanceClient")
+        if mi:
+            for instance in self.read(target, mi, "list_managed_instances", compartment_id=target.ocid) or []:
+                mid = ident(instance)
+                self.control(target, "OSMH-MANAGED-INSTANCE", instance, str(val(instance, "status", "lifecycle_state")),
+                             "Enrollment is not proof of host access enforcement", os_family=val(instance, "os_family"),
+                             architecture=val(instance, "arch_type", "architecture_type"), location=val(instance, "location"))
+                if not mid:
+                    self.ledger.failed(target, "OSMH managed instance identity", ValueError("Missing ID"))
+                    continue
+                packages = self.read(target, mi, "list_managed_instance_installed_packages", mid,
+                                     label="list_managed_instance_installed_packages:" + mid)
+                if packages is not None:
+                    self.package_covered.add(mid)
+                for pkg in packages or []:
+                    if not name(pkg) or not val(pkg, "version"):
+                        self.ledger.failed(target, "package identity:" + mid, ValueError("Missing name/version"))
+                        continue
+                    self.software(target, "OSMHManagedInstance", instance, "OS_PACKAGE", software_name=name(pkg),
+                        software_version=val(pkg, "version"), architecture=val(pkg, "architecture", "arch_type"),
+                        repository_or_publisher=val(pkg, "software_source_name", "vendor"),
+                        software_time=iso(val(pkg, "time_installed")), software_time_basis="PACKAGE_TIME_INSTALLED",
+                        lifecycle_state="INSTALLED", management_status="OSMH", collection_status="OK")
+        for klass, method, kind in (
+            ("SoftwareSourceClient", "list_software_sources", "OSMH-SOFTWARE-SOURCE"),
+            ("ManagedInstanceGroupClient", "list_managed_instance_groups", "OSMH-MANAGED-INSTANCE-GROUP"),
+            ("LifecycleEnvironmentClient", "list_lifecycle_environments", "OSMH-LIFECYCLE-ENVIRONMENT"),
+            ("ScheduledJobClient", "list_scheduled_jobs", "OSMH-SCHEDULED-JOB"),
+        ):
+            client = self.client(target, "os_management_hub", klass)
+            if client:
+                for obj in self.read(target, client, method, compartment_id=target.ocid) or []:
+                    self.control(target, kind, obj, str(val(obj, "lifecycle_state", "status")),
+                        "Review approved content, sources, stages and scheduled change",
+                        software_source_ids=val(obj, "software_source_ids"),
+                        managed_instance_group_id=val(obj, "managed_instance_group_id"),
+                        time_next_execution=val(obj, "time_next_execution"), schedule_type=val(obj, "schedule_type"))
+        art = self.client(target, "artifacts", "ArtifactsClient")
+        if art:
+            for obj in self.read(target, art, "list_container_repositories", target.ocid) or []:
+                self.control(target, "CONTAINER-REPOSITORY", obj, str(val(obj, "lifecycle_state")),
+                             "Registry visibility is not deployment authorization", is_public=val(obj, "is_public"))
+            for img in self.read(target, art, "list_container_images", target.ocid) or []:
+                if not ident(img) or not val(img, "digest"):
+                    self.ledger.failed(target, "container image identity", ValueError("Missing image ID or digest"))
+                    continue
+                self.software(target, "ContainerImage", img, "CONTAINER_IMAGE",
+                    software_name=name(img) or val(img, "repository_name"), software_version=val(img, "version"),
+                    repository_or_publisher=val(img, "repository_name"), artifact_digest=val(img, "digest"),
+                    source_or_image_id=ident(img), lifecycle_state=val(img, "lifecycle_state"),
+                    management_status="AVAILABLE-IN-REGISTRY", collection_status="OK")
+
+    def host_gaps(self):
+        for target, instance in self.compute:
+            if ident(instance) not in self.package_covered:
+                self.control(target, "OSMH-INVENTORY-COVERAGE", instance, "NOT-VERIFIED",
+                             "Exact Compute OCID not verified in successful OSMH package collection; obtain host inventory")
+                self.ledger.failed(target, "host package coverage:" + ident(instance),
+                                   ValueError("Authoritative host inventory not verified"))
+
+
+def raw_csv(path, columns, rows):
+    # Private temporary raw input; never published. Reconciler sanitizes final CSVs.
+    with open(path, "x", newline="", encoding="utf-8") as stream:
+        os.chmod(path, 0o600)
+        writer = csv.DictWriter(stream, fieldnames=columns.split(","))
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def main(argv=None, oci_module=None):
+    p = add_standard_arguments(argparse.ArgumentParser(description=__doc__))
+    p.add_argument("-i", "--select-scope", action="store_true")
+    p.add_argument("--inventory-only", action="store_true")
+    p.add_argument("-u", "--authorized-input", default="")
+    p.add_argument("-a", "--approved-input", default="")
+    p.add_argument("-x", "--restricted-input", default="")
+    args = p.parse_args(argv)
+    if args.selfcheck:
+        if not selfcheck_allowlist(METHODS, "CM11 V2"):
+            return 1
+        print("READ-ONLY SDK SELF-CHECK: PASSED (declared methods)")
+        return 0
+    try:
+        validate_argument_combination(args)
+        if args.select_scope and (args.compartment_id or args.compartment_names or args.non_interactive):
+            raise ValueError("Interactive scope cannot be combined with explicit or automation scope")
+        inputs = [args.authorized_input, args.approved_input, args.restricted_input]
+        if args.inventory_only and any(inputs):
+            raise ValueError("Inventory-only cannot be combined with governance inputs")
+        if not args.inventory_only and not all(inputs):
+            raise ValueError("Supply all three approved inputs or use --inventory-only")
+        for path, fields, validator in zip(inputs, (reconcile.AUTHORIZED_FIELDS, reconcile.APPROVED_FIELDS,
+                                                  reconcile.RESTRICTED_FIELDS),
+                                          (reconcile.validate_authorized, reconcile.validate_approved,
+                                           reconcile.validate_restricted)):
+            if path:
+                headers, rows = reconcile.read_csv(path)
+                if not set(fields).issubset(headers) or not rows:
+                    raise ValueError("Missing input headers or rows: " + path)
+                validator(rows)
+        oci = oci_module or load_oci()
+        context = build_auth_context(oci, args)
+        identity = build_client(oci, context, "identity", "IdentityClient")
+        catalog, parents = discover(oci, identity, context.tenancy_id)
+        selected, targets, confirmed = resolve_scope(args, catalog)
+        if not confirmed and not args.non_interactive:
+            confirm_targets_interactively(targets)
+        policy_scopes = ancestors(catalog, parents, targets)
+        stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
+        out = Path(args.output_dir).expanduser().resolve() / ("cm11-v2-" + stamp)
+        print_scan_plan("CM11 V2", "CM11-01-SDK", "CM-11 / CM-11(1)", args, context, selected,
+                        targets, METHODS, [str(out / f) for f in list(OUTPUTS.values()) +
+                        ["coverage.csv", "collection_errors.csv", "scan_plan.json"]],
+                        "Restricted identity, policies and software data; no credential material; never commit live evidence.")
+        print("GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
+        for item in catalog:
+            print("  ", item.name, item.ocid)
+        print("Ancestor policy boundary:", [item.ocid for item in policy_scopes])
+        print("Input paths:", inputs, "Inventory only:", args.inventory_only)
+        require_final_approval(args, targets)
+    except (Exception, KeyboardInterrupt) as exc:
+        print("CM11 startup/refusal:", error_record(exc)["message"], file=sys.stderr)
+        return 1
+    try:
+        out.mkdir(mode=0o700, parents=True, exist_ok=False)
+        write_private_text(str(out / "scan_plan.json"), json.dumps({
+            "version": "2.0.0-dev", "region": args.region, "timestamp": stamp,
+            "auth": context.auth_label, "profile": context.profile,
+            "selected": selected.ocid, "workloads": [x.ocid for x in targets],
+            "identity_scope": [x.ocid for x in catalog], "policy_scope": [x.ocid for x in policy_scopes],
+            "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(METHODS)}, indent=2))
+        c = Collection(oci, context, identity)
+        c.identities(catalog)
+        c.policies(policy_scopes)
+        for target in targets:
+            c.workloads(target)
+        c.host_gaps()
+        write_csv(str(out / "coverage.csv"), COVERAGE, c.ledger.coverage)
+        # Preserve every structured error field returned by the shared helper.
+        error_columns = list(dict.fromkeys(ERRORS + [key for row in c.ledger.errors for key in row]))
+        write_csv(str(out / "collection_errors.csv"), error_columns, c.ledger.errors)
+        with tempfile.TemporaryDirectory(prefix="cm11-raw-", dir=out) as work:
+            recon_args = []
+            for key, fields in FIELDS.items():
+                f = Path(work) / (key + ".csv")
+                raw_csv(f, fields, c.rows[key])
+                recon_args.extend(["--raw-" + key, str(f)])
+            for flag, filename in OUTPUTS.items():
+                recon_args.extend(["--" + flag, str(out / filename)])
+            recon_args.extend(["--inventory-only", "1" if args.inventory_only else "0",
+                               "--timestamp", stamp, "--region", args.region])
+            for flag, path in zip(("authorized-input", "approved-input", "restricted-input"), inputs):
+                if path:
+                    recon_args.extend(["--" + flag, path])
+            if reconcile.main(recon_args) != 0:
+                return 3
+        summary = dict(line.split("=", 1) for line in (out / "summary.txt").read_text().splitlines() if "=" in line)
+        print("Evidence:", out, "\nCollection only; manual control evidence and reviewer approval required.")
+        return 3 if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else 0
+    except Exception as exc:
+        print("CM11 collection incomplete:", error_record(exc)["message"], file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
