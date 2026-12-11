@@ -498,7 +498,7 @@ def classify_capabilities(effect: str, action: str) -> list[str]:
     capabilities: set[str] = set()
     if re.search(r"\bmanage\s+all-resources\b", value):
         capabilities.update(CAPABILITIES)
-    if re.search(r"\b(?:use|manage)\s+osmh-managed-instances?\b", value) or re.search(
+    if re.search(r"\bmanage\s+osmh-family\b", value) or re.search(r"\b(?:use|manage)\s+osmh-managed-instances?\b", value) or re.search(
         r"\b(?:use|manage)\s+osmh-managed-instance-groups?\b", value
     ):
         capabilities.add("OS_PACKAGE_INSTALL")
