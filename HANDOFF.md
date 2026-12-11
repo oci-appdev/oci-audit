@@ -1,3 +1,7 @@
+# CM11 V2 corrective development — 2026-12-11
+
+A separate development candidate is at `python-sdk/cm11/` on `cm11-sdk-v2`. Main already contains an SDK collector at `cm11-01/cm11-01-software-installation-control.py`; the older README/task list identified only the shell collector. Both original collectors are preserved. V2 combines the expanded SDK inventory (classic and domain-qualified membership, ancestor policy scope, compute images, OSMH, OCIR) with the three-source legacy reconciliation and guarded scope/approval flow. Package source provenance uses the generated model's software_sources list, not nonexistent source-name fields. Missing source, denied reads and host coverage gaps are explicit. No production access, policy changes, AD assignment or live evidence occurred. New tests authored; exact-head CI, pinned SDK model verification, full end-to-end test, auditor federation validation and ATO sign-off are pending. Do not merge or call ATO-ready without validation. See `python-sdk/cm11/README.md` and `AUDITOR-TEST-PLAN.md`.
+
 # Implementation Handoff
 
 **Updated:** 2026-10-01
