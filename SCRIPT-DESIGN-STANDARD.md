@@ -131,7 +131,8 @@ The shared double-OCID implementation and regression examples are:
 - `sc08-02-in-transit-encryption.sh`
 - `sc28-oci-encryption-at-rest.sh`
 - `cm07-01-open-ports-protocols-services.sh`
-- `cm11-01-software-installation-control.sh`
+- `python-sdk/cm11/cm11-01-software-installation-control.py`
+- `python-sdk/cm11/cm11_reconcile.py`
 - `cm02-01-configuration-baseline.sh`
 - `cm08-01-component-inventory-baseline.sh`
 - `ra05-01-vulnerability-tracking.py`
@@ -140,7 +141,8 @@ The shared double-OCID implementation and regression examples are:
 - `ia02-01-federation-configuration.py`
 - `tests/test-scope-selection.sh`
 - `tests/test-cm07-01-open-ports.sh`
-- `tests/test-cm11-01-software-installation-control.sh`
+- `python-sdk/cm11/tests/test_cm11_v2.py`
+- `python-sdk/cm11/tests/verify_sdk_surface.py`
 - `tests/test-cm02-01-configuration-baseline.sh`
 - `tests/test-cm08-01-component-inventory.sh`
 - `tests/test-ra05-01-vulnerability-tracking.py`
@@ -162,3 +164,5 @@ the first four collectors built
 on the Oracle SDK standard. Their shared SDK primitives are in
 `lib/oci_audit_sdk.py`, and all four have mock generated-client gates in
 `tests/`.
+
+CM11 F06 cutover: the historical shell and SDK v1 paths are refusal-only guards; the V2 SDK collector and tests above are the sole active Task 7 workflow in the proposed PR. See `python-sdk/cm11/MIGRATION.md`.
