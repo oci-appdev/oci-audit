@@ -64,6 +64,31 @@ def build_auth_context(oci: Any, args: Any) -> AuthContext:
         tenancy_id = str(config.get("tenancy", ""))
         signer = None
         label = "CONFIG-PROFILE"
+    elif args.auth == "security-token":
+        # Oracle's documented user session flow: load the local token and its
+        # matching private key, then pass only region and the generated signer
+        # to SDK clients. No API-key fallback, token refresh or login command.
+        try:
+            config_path = str(Path(args.config_file).expanduser())
+            profile = dict(oci.config.from_file(config_path, args.profile))
+            tenancy_id = str(profile.get("tenancy", ""))
+            if not tenancy_id.startswith("ocid1.tenancy."):
+                raise ValueError("Missing tenancy")
+            token_path = Path(profile["security_token_file"]).expanduser()
+            key_path = Path(profile["key_file"]).expanduser()
+            token = token_path.read_text(encoding="utf-8").strip()
+            if not token or any(char.isspace() for char in token):
+                raise ValueError("Invalid session token")
+            private_key = oci.signer.load_private_key_from_file(
+                str(key_path), profile.get("pass_phrase"))
+            signer = oci.auth.signers.SecurityTokenSigner(token, private_key)
+            if signer is None:
+                raise ValueError("Missing signer")
+        except Exception:
+            # Credential-loading exceptions may include local paths or content.
+            raise ValueError("Cannot load OCI session credentials; verify the approved session profile, token and key files") from None
+        config = {"region": args.region}
+        label = "SECURITY-TOKEN"
     elif args.auth == "instance-principal":
         signer = oci.auth.signers.InstancePrincipalsSecurityTokenSigner()
         config = {"region": args.region}
@@ -450,7 +475,7 @@ class ScanRefused(Exception):
     """Operator or automation did not authorise the scan. Nothing was collected."""
 
 
-def add_standard_arguments(parser: Any) -> Any:
+def add_standard_arguments(parser: Any, *, allow_security_token: bool = False) -> Any:
     """The scope, auth and approval interface every collector must expose."""
     # Not argparse-required: --selfcheck must run without a region so the test
     # suite can prove the read-only allowlist without any scope or credentials.
@@ -460,8 +485,10 @@ def add_standard_arguments(parser: Any) -> Any:
     parser.add_argument("-o", "--output-dir", default=".")
     parser.add_argument("-c", "--compartment-id", action="append", default=[])
     parser.add_argument("-n", "--compartment-names", default="")
-    parser.add_argument("--auth", choices=("config", "instance-principal", "resource-principal"),
-                        default="config")
+    auth_choices = ("config", "instance-principal", "resource-principal")
+    if allow_security_token:
+        auth_choices += ("security-token",)
+    parser.add_argument("--auth", choices=auth_choices, default="config")
     parser.add_argument("-p", "--profile", default="DEFAULT")
     parser.add_argument("--config-file", default="~/.oci/config")
     parser.add_argument("--non-interactive", action="store_true")
@@ -532,7 +559,7 @@ def print_scan_plan(heading: str, collector: str, controls: str, args: Any,
     print(f"Controls        : {controls}")
     print(f"Region          : {args.region}")
     print(f"Authentication  : {context.auth_label}")
-    print(f"Profile         : {context.profile if args.auth == 'config' else '<not applicable>'}")
+    print(f"Profile         : {context.profile if args.auth in ('config', 'security-token') else '<not applicable>'}")
     print(f"Scope type      : {selected.kind}")
     print(f"Scope name      : {selected.name}")
     print(f"Selected OCID   : {selected.ocid}")
