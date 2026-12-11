@@ -231,3 +231,7 @@ evidence location and record:
   <https://docs.oracle.com/en-us/iaas/Content/Registry/Concepts/registrypolicyrepoaccess.htm>
 - Compute launch/image policy examples:
   <https://docs.oracle.com/en-us/iaas/Content/Identity/Concepts/commonpolicies.htm>
+
+## CM11 V2 live acceptance and release gate
+
+Use [F09 GovCloud acceptance](python-sdk/cm11/GOVCLOUD-ACCEPTANCE.md) to complete F07 federation, F08 auditor RBAC, F09 known-object comparison, restricted evidence indexing and scheduled-job migration approval. The acceptance template starts NOT-RUN. Collector release approval, Task 7 operational-control closure and ATO approval are separate decisions. Preserve all evidence outside Git.
