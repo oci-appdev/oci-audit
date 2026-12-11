@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import csv
+import base64
+import json
+import time
 import hashlib
 import os
 import re
@@ -20,6 +23,7 @@ class AuthContext:
     tenancy_id: str
     auth_label: str
     profile: str
+    session_expires_at: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -55,7 +59,35 @@ def load_oci() -> Any:
     return oci
 
 
+def check_session_claims(token: str, expected_user: str) -> int:
+    """Unverified local JWT preflight only; OCI validates signature on requests."""
+    try:
+        if len(token) > 65536 or not isinstance(expected_user, str) or not expected_user.startswith("ocid1.user."):
+            raise ValueError()
+        parts = token.split(".")
+        if len(parts) != 3 or any(not part for part in parts):
+            raise ValueError()
+        payload = parts[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        expiry = claims.get("exp")
+        if type(expiry) is not int or claims.get("sub") != expected_user:
+            raise ValueError()
+    except Exception:
+        raise ValueError("Session token claims are missing, malformed or do not match the expected user") from None
+    if expiry - time.time() < 900:
+        raise ValueError("Session token has less than 15 minutes remaining")
+    return expiry
+
+
+def require_session_lifetime(context: AuthContext) -> None:
+    if context.auth_label == "SECURITY-TOKEN":
+        expiry = context.session_expires_at
+        if type(expiry) is not int or expiry - time.time() < 900:
+            raise ValueError("Session token has less than 15 minutes remaining; no collection started")
+
+
 def build_auth_context(oci: Any, args: Any) -> AuthContext:
+    session_expires_at = None
     if args.auth == "config":
         config_path = str(Path(args.config_file).expanduser())
         config = dict(oci.config.from_file(config_path, args.profile))
@@ -79,6 +111,7 @@ def build_auth_context(oci: Any, args: Any) -> AuthContext:
             token = token_path.read_text(encoding="utf-8").strip()
             if not token or any(char.isspace() for char in token):
                 raise ValueError("Invalid session token")
+            session_expires_at = check_session_claims(token, getattr(args, "expected_auditor_ocid", ""))
             private_key = oci.signer.load_private_key_from_file(
                 str(key_path), profile.get("pass_phrase"))
             signer = oci.auth.signers.SecurityTokenSigner(token, private_key)
@@ -104,7 +137,7 @@ def build_auth_context(oci: Any, args: Any) -> AuthContext:
 
     if not tenancy_id.startswith("ocid1.tenancy."):
         raise ValueError("authenticated tenancy OCID could not be resolved")
-    return AuthContext(config, signer, tenancy_id, label, args.profile)
+    return AuthContext(config, signer, tenancy_id, label, args.profile, session_expires_at)
 
 
 def build_client(
