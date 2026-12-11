@@ -250,7 +250,8 @@ class Tests(unittest.TestCase):
         terminated = NS(id="terminated", lifecycle_state="TERMINATED")
         c.compute_source(T, core, terminated)
         c.compute_source(T, core, NS(id="terminating", lifecycle_state="TERMINATING"))
-        c.compute_source(T, core, instance("boot", source_details=NS(source_type="bootVolume", boot_volume_id="boot-ocid")))
+        c.compute_source(T, core, instance("boot", source_details=NS(source_type="bootVolume", boot_volume_id="boot-ocid")),
+                         NS(get_boot_volume=lambda *a, **kw: NS(data=NS(id="boot-ocid", image_id=None))))
         c.compute_source(T, core, instance("source-image", source_details=NS(source_type="image", image_id="image-ocid")))
         self.assertFalse(c.ledger.incomplete)
         self.assertEqual(c.terminated_skipped, 2)
@@ -335,6 +336,81 @@ class Tests(unittest.TestCase):
                  patch("builtins.input", side_effect=[CHILD, ROOT]):
                 self.assertEqual(m.main(["-r", "us-langley-1", "--inventory-only", "-o", d], fake_oci()), 1)
             self.assertEqual(list(Path(d).iterdir()), [])
+
+
+    def test_boot_volume_lineage_and_denial(self):
+        c = m.Collection(fake_oci(), None, None)
+        vm = NS(id="ocid1.instance.boot", display_name="boot", lifecycle_state="RUNNING",
+                source_details=NS(source_type="bootVolume", boot_volume_id="ocid1.bootvolume.mock"))
+        img = "ocid1.image.origin"
+        core = NS(get_image=lambda *a, **kw: NS(data=NS(id=img, display_name="Original image")))
+        block = NS(get_boot_volume=lambda *a, **kw: NS(data=NS(id=vm.source_details.boot_volume_id, image_id=img)))
+        c.compute_source(T, core, vm, block)
+        self.assertFalse(c.ledger.incomplete)
+        self.assertEqual(c.review_gaps, [])
+        self.assertEqual(c.rows["software"][0]["source_or_image_id"], img)
+        self.assertEqual(c.rows["software"][0]["collection_status"], "OK")
+        self.assertIn(vm.source_details.boot_volume_id, c.rows["controls"][0]["configuration"])
+        def deny(*a, **kw):
+            exc = RuntimeError("Denied")
+            exc.status = 403
+            raise exc
+        c.compute_source(T, core, vm, NS(get_boot_volume=deny))
+        self.assertTrue(c.ledger.incomplete)
+        self.assertEqual(c.ledger.errors[-1]["http_status"], 403)
+        self.assertEqual(c.review_gaps[-1]["gap_code"], "BOOT-VOLUME-PROVENANCE")
+
+    def test_image_deletion_disposition_exact_and_current(self):
+        import csv
+        from datetime import timedelta
+        today = m.utc_now().date()
+        row = dict(tenancy_ocid=ROOT, region="us-langley-1", instance_ocid="ocid1.instance.mock",
+                   image_ocid="ocid1.image.deleted", disposition="CONFIRMED-DELETED",
+                   image_owner="owner", reviewer="reviewer", approval_id="CRQ-1",
+                   approval_date=today.isoformat(), expiration_date=(today+timedelta(days=1)).isoformat(),
+                   evidence_reference="restricted evidence reference")
+        vm = NS(id=row["instance_ocid"], lifecycle_state="RUNNING", image_id=row["image_ocid"])
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"dispositions.csv"
+            def write(rows):
+                with path.open("w", newline="", encoding="utf-8") as stream:
+                    w = csv.DictWriter(stream, fieldnames=m.DISPOSITION_FIELDS)
+                    w.writeheader()
+                    w.writerows(rows)
+            write([row])
+            approvals, digest = m.load_dispositions(str(path), ROOT, row["region"])
+            self.assertEqual(len(digest), 64)
+            def fail(status, code):
+                def get(*a, **kw):
+                    exc = RuntimeError(code)
+                    exc.status, exc.code, exc.request_id = status, code, "mock-req"
+                    raise exc
+                return NS(get_image=get)
+            for status, code, applies in [(404, "NotAuthorizedOrNotFound", True),
+                                           (404, "NotFound", True),
+                                           (403, "NotAuthorized", False),
+                                           (500, "InternalError", False)]:
+                c = m.Collection(fake_oci(), None, None)
+                c.image_dispositions = approvals
+                c.compute_source(T, fail(status, code), vm)
+                self.assertEqual(c.ledger.incomplete, not applies)
+                self.assertEqual(len(c.applied_dispositions), int(applies))
+                if applies:
+                    self.assertEqual(c.applied_dispositions[0]["request_id"], "mock-req")
+                    self.assertEqual(c.rows["software"][0]["collection_status"], "REVIEW-REQUIRED")
+                    self.assertEqual(c.review_gaps[0]["gap_code"], "IMAGE-DELETION-DISPOSITIONED")
+            c = m.Collection(fake_oci(), None, None)
+            c.image_dispositions = approvals
+            c.compute_source(T, fail(404, "NotFound"), NS(id="ocid1.instance.other",
+                             lifecycle_state="RUNNING", image_id=row["image_ocid"]))
+            self.assertTrue(c.ledger.incomplete)
+            self.assertEqual(c.applied_dispositions, [])
+            for invalid in ([dict(row, expiration_date=(today-timedelta(days=1)).isoformat())],
+                            [dict(row, reviewer=row["image_owner"])], [dict(row, region="other")],
+                            [row, row]):
+                write(invalid)
+                with self.assertRaises(ValueError):
+                    m.load_dispositions(str(path), ROOT, row["region"])
 
 
 if __name__ == "__main__":
