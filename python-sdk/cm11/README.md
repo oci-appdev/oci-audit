@@ -1,6 +1,6 @@
 # CM11 V2 — Software Installation Control (development candidate)
 
-Status: development candidate; pinned SDK surface and eight mock regressions passed on commit 5794cae6. Live GovCloud and auditor validation pending. Existing shell collector and existing SDK collector at `cm11-01/cm11-01-software-installation-control.py` remain unchanged. V2 adds the legacy three-source governance reconciliation to an expanded SDK inventory, including ancestor policies and domain-qualified group membership. It is not a replacement until reviewed and accepted.
+Status: development candidate; prior quoted-principal code passed nine mocks and pinned SDK checks. New F02–F05 code requires new CI; live GovCloud and auditor validation pending. Existing shell collector and existing SDK collector at `cm11-01/cm11-01-software-installation-control.py` remain unchanged. V2 adds the legacy three-source governance reconciliation to an expanded SDK inventory, including ancestor policies and domain-qualified group membership. It is not a replacement until reviewed and accepted.
 
 ## Run (approved nonproduction or restricted audit environment)
 
@@ -29,7 +29,7 @@ Explicit approved automation requires -c or -n, --non-interactive, an exact --co
 
 ## Evidence and exit codes
 
-Timestamped private directory: scan plan, coverage, error ledger, policy statements, identity membership, software inventory, technical controls, installer/approved-software templates, reconciliation, restricted findings, input provenance and summary. No live evidence belongs in Git. Exit 0 means collection completed, not compliance. Exit 1 means startup/refusal; exit 3 means failed or incomplete collection/reconciliation or unresolved candidate identity/host/provenance gap. Investigate denied operations and reconcile the scope against an authoritative inventory.
+Timestamped private directory: scan plan, coverage, error ledger, review_gaps.csv, policy statements, identity membership, software inventory, technical controls, installer/approved-software templates, reconciliation, restricted findings, input provenance and summary. No live evidence belongs in Git. Exit 0 means collection completed, not compliance. Exit 1 means startup/refusal; exit 3 means failed or incomplete collection/reconciliation or unresolved candidate identity/host/provenance gap. Investigate denied operations and reconcile the scope against an authoritative inventory.
 
 ## Remaining gates
 
@@ -48,3 +48,7 @@ CM11 V2 validation update (2026-12-11): GitHub Actions run 48807231785 passed th
 ## Independent review corrective gate
 
 Independent review of CM11 V2 identified quoted OCI principal matching as a merge blocker. Reimplemented the described fix because the reviewer patch file was not available in this session: quote-aware principal list splitting, balanced domain/group quote normalization, and case-insensitive ID prefix normalization. Parser change 9b9e59d; regression change 39a3ba1. The end-to-end mock now uses a quoted domain/group policy. CI must pass on corrected code before acceptance. Other review findings remain open: separate review gaps from API errors, exclude terminated Compute, handle boot-volume/deleted-image provenance, domain dynamic groups, consolidate three collectors, verify AD/JIT group mapping and actual auditor privileges. Keep PR #3 draft and main unchanged; no live OCI or AD changes.
+
+## F02–F05 correction
+
+CM11-F02–F05 corrective implementation: review_gaps.csv and summary counts separate known host/package/source gaps from failed or malformed API reads. Exit 0 means technical collection completed, even when review gaps or prohibited software remain; control_result is always REVIEW-REQUIRED. TERMINATING/TERMINATED Compute excluded from current inventory and retained as exclusion controls. source_details image ID takes precedence, bootVolume OCID recorded without claiming image or host provenance; ambiguous image lookup 404 remains an API failure plus review gap because permission denial and deletion are indistinguishable. Added IdentityDomainsClient.list_dynamic_resource_groups via paginated SCIM; qualified/OCID rule resolution with ambiguity and missing-rule guards, no actual dynamic membership evaluation. Tests and pinned SDK surface check expanded to 11 tests; exact-code CI pending at the time of this note. PR #3 stays draft. Collector consolidation, live federated auditor/RBAC test, full host/manual evidence and ATO approval remain open. No OCI writes or AD changes.
