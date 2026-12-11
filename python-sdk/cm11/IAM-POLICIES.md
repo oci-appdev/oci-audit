@@ -26,3 +26,7 @@ No supplemental grant is requested. The limited SDK mode defers identity/policy,
 Oracle's API-permission references (for evaluating existing access, NOT proposed additions): ListInstances requires INSTANCE_READ (read instances); GetImage requires INSTANCE_IMAGE_INSPECT (inspect instance-images); GetBootVolume requires VOLUME_INSPECT (inspect volumes); ListManagedInstanceInstalledPackages requires OSMH_MANAGED_INSTANCE_READ. Identity Domains directory access is separate. Scope and service availability require live review. See [core API permissions](https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/corepolicyreference_topic-Permissions_Required_for_Each_API_Operation.htm) and [OSMH permissions](https://docs.oracle.com/en-us/iaas/osmh/doc/policies-reference.htm).
 
 See [Option B read-only audit](OPTION-B-READ-ONLY-AUDIT.md), [F07](AD-FEDERATION-VERIFICATION.md), [F08](AUDITOR-RBAC-VERIFICATION.md), and [F09](GOVCLOUD-ACCEPTANCE.md). No write probes, group assignment, new credentials, terminal enablement, federation changes or deployment. Missing permissions are audit findings, not change requests.
+
+## Quota policy evidence (owner-side only)
+
+Use existing authorized owner access to list quotas and retrieve their statements. Oracle documents ListQuotas as QUOTA_INSPECT and GetQuota as QUOTA_READ; these are permission requirements for review only, not proposed grants. See https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/quotaspolicyreference.htm. No quota or IAM updates. Auditor mode defers both policy surfaces.
