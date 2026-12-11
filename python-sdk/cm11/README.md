@@ -1,6 +1,6 @@
 # CM11 V2 — Software Installation Control (development candidate)
 
-Status: implementation candidate; regression tests authored, runtime and live GovCloud validation pending. Existing shell collector and existing SDK collector at `cm11-01/cm11-01-software-installation-control.py` remain unchanged. V2 adds the legacy three-source governance reconciliation to an expanded SDK inventory, including ancestor policies and domain-qualified group membership. It is not a replacement until reviewed and accepted.
+Status: development candidate; pinned SDK surface and eight mock regressions passed on commit 5794cae6. Live GovCloud and auditor validation pending. Existing shell collector and existing SDK collector at `cm11-01/cm11-01-software-installation-control.py` remain unchanged. V2 adds the legacy three-source governance reconciliation to an expanded SDK inventory, including ancestor policies and domain-qualified group membership. It is not a replacement until reviewed and accepted.
 
 ## Run (approved nonproduction or restricted audit environment)
 
@@ -40,3 +40,7 @@ Timestamped private directory: scan plan, coverage, error ledger, policy stateme
 - Validate governance list dates, restrictions, approval authority, scope and exceptions with control owners; candidate policy analysis is not effective access. Do not make ATO or compliance claims based on exit 0.
 
 See [Auditor test plan](AUDITOR-TEST-PLAN.md). Original guidance: [Task 7](../../TASK7-SOFTWARE-INSTALLATION-CONTROL-EVIDENCE-GUIDE.md).
+
+## Validation update
+
+CM11 V2 validation update (2026-12-11): GitHub Actions run 48807231785 passed the initial seven V2 tests and full repository regression, but skipped SDK-surface verification because OCI was absent. Added a full mocked inventory/reconciliation test (ancestor policy, two-page SCIM, authorized domain group, prohibited software, missing provenance); repository run 48808617382 passed. Dedicated pinned-SDK workflow run 48808697866 on code commit 5794cae6f75ad99252e8404f9158dad6b390e828 installed OCI 2.185.1, passed exact client/method and selected model checks, read-only self-check and all eight V2 tests. This is credential-free validation, not live service or permission proof. Added IAM-POLICIES.md (candidate only). Actual on-prem AD group, domain permission mapping, live GovCloud inventory and ATO sign-off remain unverified; nested/default-domain and multi-source/digest governance limitations remain. No production changes. PR #3 remains draft; final documentation-only head requires its own CI check before merge.
