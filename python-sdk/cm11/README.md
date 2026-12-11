@@ -1,6 +1,6 @@
 # CM11 V2 — Software Installation Control (canonical cutover candidate)
 
-Status: sole active collector in this draft branch; superseded paths fail closed. Prior F02–F05 CI passed; F06 CI and live acceptance pending. See [MIGRATION.md](MIGRATION.md) for explicit cutover and historical source recovery.
+Status: sole active collector in this draft branch; superseded paths fail closed. F06 CI passed on the tested code; F04 provenance follow-up CI and live acceptance pending. See [MIGRATION.md](MIGRATION.md) for explicit cutover and historical source recovery.
 
 ## Run (approved nonproduction or restricted audit environment)
 
@@ -29,7 +29,7 @@ Explicit approved automation requires -c or -n, --non-interactive, an exact --co
 
 ## Evidence and exit codes
 
-Timestamped private directory: scan plan, coverage, error ledger, review_gaps.csv, policy statements, identity membership, software inventory, technical controls, installer/approved-software templates, reconciliation, restricted findings, input provenance and summary. No live evidence belongs in Git. Exit 0 means collection completed, not compliance. Exit 1 means startup/refusal; exit 3 means failed or incomplete collection/reconciliation or unresolved candidate identity/host/provenance gap. Investigate denied operations and reconcile the scope against an authoritative inventory.
+Timestamped private directory: scan plan, coverage, error ledger, review_gaps.csv, image_dispositions_applied.csv, policy statements, identity membership, software inventory, technical controls, installer/approved-software templates, reconciliation, restricted findings, input provenance and summary. No live evidence belongs in Git. Exit 0 means collection completed, not compliance. Exit 1 means startup/refusal; exit 3 means failed or incomplete collection/reconciliation or unresolved candidate identity gap. Known host/source review gaps may remain on exit 0. Investigate denied operations and reconcile the scope against an authoritative inventory.
 
 ## Remaining gates
 
@@ -56,3 +56,9 @@ CM11-F02–F05 corrective implementation: review_gaps.csv and summary counts sep
 ## F06 consolidation
 
 F06 consolidation candidate: one active SDK collector, one active reconciler and one active mock suite under python-sdk/cm11/. Replaced both superseded collector entry points, legacy reconciler and CLI fixture with fail-closed retirement guards (exit 1); old test entry point delegates to the sole mock suite. Historical code verified at 8e7add63bf65fc5ceae7a28c5d247b2484e308f1. No silent argument or scope translation; migration requires explicit new command, reapproved identity boundary and evidence-consumer updates. Previous F02–F05 SDK check and 11 tests passed in run 48813764349; repository suite passed in 48813764762. New F06 gates require fresh CI. Main unchanged; live auditor/AD/RBAC and ATO remain pending. See python-sdk/cm11/MIGRATION.md.
+
+## F04 provenance follow-up
+
+Independent review follow-up (F04): added generated BlockstorageClient.get_boot_volume to resolve referenced boot-volume image_id and retain both source OCIDs. Missing lineage remains a review gap, denied/malformed reads remain errors. Optional --image-dispositions accepts a scope-bound exact tenancy/region/instance/image CSV with owner, independent reviewer, approval ID, current dates, restricted reference and SHA-256 pre-scan binding. Only matching fresh image HTTP 404 NotAuthorizedOrNotFound/NotFound is reclassified as a review gap; original response and approval retained in image_dispositions_applied.csv; no implied image approval. The software validates metadata but does not authenticate signatures or verify the owner's deletion claim. Removed orphaned SDK v1 test. Prior F06 14-test and full-suite CI passed at 99033ab; new F04 code requires new CI. Progress measure is corrective backlog F01–F09, not original implementation sprint. F07/F08/F09 remain open; F09 live GovCloud validation and explicit scheduled-job migration approval are mandatory merge gates. Main unchanged; no live tenancy access or IAM modifications.
+
+See [image deletion disposition and boot-volume lineage](IMAGE-DISPOSITIONS.md).
