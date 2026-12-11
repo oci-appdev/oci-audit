@@ -61,6 +61,9 @@ print(f"PASS: CM11 V2 exact SDK client-method and selected model fields, oci {oc
 # Exercise the actual pinned SDK signer and client constructors with synthetic
 # credentials only. No network request, credential acquisition, or live OCI call.
 import tempfile
+import base64
+import json
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 from cryptography.hazmat.primitives import serialization
@@ -73,7 +76,8 @@ with tempfile.TemporaryDirectory() as temp:
     config_path = root / "config"
     key_path.write_bytes(rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    token_path.write_text("synthetic-offline-test-token")
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "ocid1.user.mock", "exp": int(time.time())+3600}).encode()).decode().rstrip("=")
+    token_path.write_text("synthetic." + payload + ".signature")
     key_path.chmod(0o600)
     token_path.chmod(0o600)
     config_path.write_text(
@@ -81,7 +85,7 @@ with tempfile.TemporaryDirectory() as temp:
         "region=us-langley-1\nkey_file=" + str(key_path) +
         "\nsecurity_token_file=" + str(token_path) + "\n")
     args = SimpleNamespace(auth="security-token", profile="AUDITOR_TEST",
-                           config_file=str(config_path), region="us-langley-1")
+                           config_file=str(config_path), region="us-langley-1", expected_auditor_ocid="ocid1.user.mock")
     with patch("socket.socket.connect", side_effect=AssertionError("Unexpected network call")), \
          patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")):
         ctx = module.build_auth_context(oci, args)
