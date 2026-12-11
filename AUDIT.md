@@ -1,3 +1,7 @@
+## 2026-12-11 — CM11 V2 corrective development candidate
+
+New work is isolated on cm11-sdk-v2, not main. Existing shell and SDK collectors retained. The new collector uses shared SDK list/get guards, private evidence, explicit scope and approval, domain SCIM collection, policy ancestor discovery and legacy governance input/reconciliation format. Domain and nested membership limitations, provenance uncertainty, manual host/deployment evidence and effective policy review remain explicit. New mock tests are authored but not yet verified at this point. No live tenancy calls or assignments. No compliance claim.
+
 # OCI Audit Implementation Review
 
 **Last updated:** 2026-09-29
