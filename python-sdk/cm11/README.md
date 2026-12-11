@@ -1,5 +1,17 @@
 # CM11 V2 — Software Installation Control (canonical cutover candidate)
 
+## Primary technical controls (IAM and quota policies)
+
+Technical-control definition correction (2026-12-11): user defines primary technical controls as existing IAM and compartment quota policies. CM11 adds official SDK QuotasClient.list_quotas/get_quota, checks exact returned ID/attachment/lifecycle/statements, preserves statement ordering and records denied/malformed reads as incomplete. New --technical-controls-only lists IAM and quota statements for selected targets and their policy ancestors, no global directory or software/workload collection. technical_controls.csv now contains actual IAM/QUOTA policy statements; quota_policy_statements.csv separates quota rows; former inventory-related controls move to supporting_inventory_controls.csv in full runs. No effective quota calculation, policy application, privilege changes or compliance claim. Option B restricted workload mode defers both IAM and quota evidence to already authorized owners; no extra grants. No live OCI/AD calls. Candidate branch only; main unchanged pending review.
+
+```bash
+python3 python-sdk/cm11/cm11-01-software-installation-control.py \
+  --technical-controls-only -r us-langley-1 -c '<APPROVED_COMPARTMENT_OCID>' \
+  -o /restricted/evidence/cm11-policies
+```
+
+Run with existing approved owner access. The displayed scope includes the selected compartment(s) and ancestor policy attachments, including root. No OCI/AD mutation. Policy-only exit 0 means the scoped policy inventory completed, not effective control compliance. Output schema changes require consumer review; see MIGRATION.md.
+
 **Source publication update — 2026-12-11:** At the user's explicit direction, PR #3 was merged to main at `57c97878dcd193ccca5242f0fc42704d613ad3be`, preserving reviewed collector revision `000636f402be72c96f2bfe056837a53811f6172f` (exact-head SDK verification 48836410957 and full regression 48836411009 passed; 22/22 CM11 tests). This is a source-publication exception to the earlier pre-merge gate, not operational acceptance or deployment. F07–F09 remain NOT-RUN/open; 6/9 corrective items addressed. No OCI/AD operations or configuration changes, new credentials, policy changes, or scheduled-job cutover are authorized. Legacy entry points fail closed; do not automatically switch jobs to this revision. All prior references to draft/unmerged status are historical. Live acceptance and migration review remain prerequisites to operational use.
 
 Status: Option B read-only split audit candidate. **NO changes to OCI or AD.** Start with [controlling Option B decision](OPTION-B-READ-ONLY-AUDIT.md). Earlier mission-owner design notes below are historical, superseded for this audit. Existing authorized owners run the full collector; auditor is Console-first with optional bounded SDK inventory only if already authorized. F07–F09 remain NOT-RUN.

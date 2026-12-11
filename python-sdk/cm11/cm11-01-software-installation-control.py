@@ -26,7 +26,7 @@ from oci_audit_sdk import (
 import cm11_reconcile as reconcile
 
 METHODS = {
-    "get_compartment", "list_compartments", "list_policies", "list_groups",
+    "get_compartment", "list_compartments", "list_policies", "list_quotas", "get_quota", "list_groups",
     "list_users", "list_user_group_memberships", "list_dynamic_groups",
     "list_domains", "list_dynamic_resource_groups", "list_instances", "get_image", "get_boot_volume", "list_managed_instances",
     "list_managed_instance_installed_packages", "list_software_sources",
@@ -43,12 +43,14 @@ OUTPUTS = {
     "software-out": "software_inventory.csv", "installer-template-out": "authorized_installer_template.csv",
     "entitlement-out": "installer_entitlements.csv", "approved-template-out": "approved_software_template.csv",
     "reconciliation-out": "software_reconciliation.csv", "restricted-out": "restricted_findings.csv",
-    "controls-out": "technical_controls.csv", "policies-out": "iam_policy_statements.csv",
+    "controls-out": "supporting_inventory_controls.csv", "policies-out": "iam_policy_statements.csv",
     "membership-out": "identity_membership.csv", "sources-out": "input_provenance.csv",
     "summary-out": "summary.txt",
 }
 COVERAGE = "compartment_ocid,compartment_name,service,assets_found,collection_status,collection_error".split(",")
 ERRORS = "compartment_ocid,compartment_name,service,status,http_status,service_code,request_id,message".split(",")
+POLICY_CONTROL_FIELDS = ["policy_type", "attachment_compartment_id", "attachment_compartment_name", "policy_id", "policy_name", "policy_lifecycle_state", "statement_index", "statement", "evidence_source", "collection_status"]
+POLICY_CONTROL_METHODS = {"get_compartment", "list_compartments", "list_policies", "list_quotas", "get_quota"}
 
 
 DISPOSITION_FIELDS = ("tenancy_ocid,region,instance_ocid,image_ocid,disposition,"
@@ -192,6 +194,7 @@ class Collection:
         self.image_dispositions = {}
         self.applied_dispositions = []
         self.workload_only = workload_only
+        self.quota_rows = []
 
     def gap(self, target, code, obj, note, detail=""):
         self.review_gaps.append(dict(compartment_ocid=target.ocid, compartment_name=target.name,
@@ -357,6 +360,44 @@ class Collection:
             policy_lifecycle_state="ACTIVE", statement_index=1,
             statement="Allow group Administrators to manage all-resources in tenancy",
             evidence_source="ORACLE-DOCUMENTATION-BUILTIN", collection_status="DOCUMENTED"))
+
+    def quota_policies(self, scopes):
+        """Collect quota statements, not effective availability or service limits."""
+        for target in scopes:
+            client = self.client(target, "limits", "QuotasClient")
+            if client is None:
+                continue
+            seen = set()
+            for summary in self.read(target, client, "list_quotas", target.ocid) or []:
+                qid = ident(summary)
+                label = "get_quota:" + qid
+                if not qid or qid in seen:
+                    self.ledger.failed(target, "quota summary identity", ValueError("Missing or duplicate quota ID"))
+                    continue
+                seen.add(qid)
+                try:
+                    quota = sdk_get(self.oci, client, "get_quota", METHODS, qid).data
+                    statements = getattr(quota, "statements", None)
+                    if (ident(quota) != qid or val(quota, "compartment_id") != target.ocid
+                            or not name(quota) or val(quota, "lifecycle_state") != "ACTIVE"
+                            or not isinstance(statements, list) or not statements
+                            or any(not isinstance(s, str) or not s.strip() for s in statements)):
+                        raise ValueError("Invalid or mismatched quota policy identity, scope, state or statements")
+                    for i, statement in enumerate(statements, 1):
+                        self.quota_rows.append(dict(policy_type="QUOTA-POLICY",
+                            attachment_compartment_id=target.ocid, attachment_compartment_name=target.name,
+                            policy_id=qid, policy_name=name(quota), policy_lifecycle_state="ACTIVE",
+                            statement_index=i, statement=statement, evidence_source="OCI-API",
+                            collection_status="OK"))
+                    self.ledger.ok(target, label, len(statements))
+                except Exception as exc:
+                    self.ledger.failed(target, label, exc)
+
+    def policy_control_rows(self):
+        # Only actual collected policy statements; the documented built-in
+        # Administrators grant remains in the IAM evidence, not API inventory.
+        return [dict(row, policy_type="IAM-POLICY") for row in self.rows["policies"]
+                if row.get("evidence_source") == "OCI-API"] + self.quota_rows
 
     def control(self, target, kind, obj, state, note, **config):
         self.rows["controls"].append(dict(compartment_id=target.ocid, compartment_name=target.name,
@@ -562,6 +603,7 @@ def main(argv=None, oci_module=None):
     p = add_standard_arguments(argparse.ArgumentParser(description=__doc__), allow_security_token=True)
     p.add_argument("-i", "--select-scope", action="store_true")
     p.add_argument("--inventory-only", action="store_true")
+    p.add_argument("--technical-controls-only", action="store_true", help="List existing IAM and quota policies only; existing authorized owner access")
     p.add_argument("-u", "--authorized-input", default="")
     p.add_argument("-a", "--approved-input", default="")
     p.add_argument("-x", "--restricted-input", default="")
@@ -577,6 +619,8 @@ def main(argv=None, oci_module=None):
         return 0
     try:
         validate_argument_combination(args)
+        if args.technical_controls_only and (args.inventory_only or args.option_b_workload_only or args.image_dispositions or any((args.authorized_input, args.approved_input, args.restricted_input))):
+            raise ValueError("Technical controls only cannot be combined with inventory, Option B or governance inputs")
         if args.option_b_workload_only:
             if (not args.inventory_only or not args.compartment_id or args.compartment_names
                     or not args.scca_root_ocid.startswith("ocid1.compartment.")
@@ -598,7 +642,7 @@ def main(argv=None, oci_module=None):
         inputs = [args.authorized_input, args.approved_input, args.restricted_input]
         if args.inventory_only and any(inputs):
             raise ValueError("Inventory-only cannot be combined with governance inputs")
-        if not args.inventory_only and not all(inputs):
+        if not args.technical_controls_only and not args.inventory_only and not all(inputs):
             raise ValueError("Supply all three approved inputs or use --inventory-only")
         for path, fields, validator in zip(inputs, (reconcile.AUTHORIZED_FIELDS, reconcile.APPROVED_FIELDS,
                                                   reconcile.RESTRICTED_FIELDS),
@@ -622,18 +666,20 @@ def main(argv=None, oci_module=None):
         if not confirmed and not args.non_interactive:
             confirm_targets_interactively(targets)
         policy_scopes = [] if args.option_b_workload_only else ancestors(catalog, parents, targets)
-        identity_scopes = [] if args.option_b_workload_only else catalog
-        planned_methods = METHODS - {"list_policies", "list_groups", "list_users", "list_user_group_memberships", "list_dynamic_groups", "list_domains", "list_dynamic_resource_groups", "get_image", "get_boot_volume", "list_managed_instance_installed_packages"} if args.option_b_workload_only else METHODS
+        identity_scopes = [] if args.option_b_workload_only or args.technical_controls_only else catalog
+        planned_methods = METHODS - {"list_policies", "list_quotas", "get_quota", "list_groups", "list_users", "list_user_group_memberships", "list_dynamic_groups", "list_domains", "list_dynamic_resource_groups", "get_image", "get_boot_volume", "list_managed_instance_installed_packages"} if args.option_b_workload_only else POLICY_CONTROL_METHODS if args.technical_controls_only else METHODS
         stamp = utc_now().strftime("%Y%m%dT%H%M%S%fZ")
         out = Path(args.output_dir).expanduser().resolve() / ("cm11-v2-" + stamp)
         print_scan_plan("CM11 V2", "CM11-01-SDK", "CM-11 / CM-11(1)", args, context, selected,
-                        targets, planned_methods, [str(out / f) for f in list(OUTPUTS.values()) +
-                        ["coverage.csv", "collection_errors.csv", "review_gaps.csv", "image_dispositions_applied.csv", "image_dispositions_not_applied.csv", "scan_plan.json"]],
+                        targets, planned_methods, [str(out / f) for f in ((["iam_policy_statements.csv", "summary.txt"] if args.technical_controls_only else list(OUTPUTS.values()) + ["review_gaps.csv", "image_dispositions_applied.csv", "image_dispositions_not_applied.csv"]) +
+                        ["technical_controls.csv", "quota_policy_statements.csv", "coverage.csv", "collection_errors.csv", "scan_plan.json"])],
                         "Restricted identity, policies and software data; no credential material; never commit live evidence.")
         print("Option B partial workload only; no IAM/directory collection." if args.option_b_workload_only else "GLOBAL identity boundary: classic IAM and domains in every discovered compartment:")
         for item in identity_scopes:
             print("  ", item.name, item.ocid)
-        print("Ancestor policy boundary:", [item.ocid for item in policy_scopes])
+        print("IAM and quota policy attachment boundary:", [item.ocid for item in policy_scopes])
+        if args.technical_controls_only:
+            print("Policy-only: no identity membership, workload or software collection; no effective-control conclusion.")
         print("Input paths:", inputs, "Inventory only:", args.inventory_only)
         print("Source metadata and installed packages deferred to existing authorized owner." if args.option_b_workload_only else "Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
         print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "current rows:", len(dispositions), "date-ineligible rows:", len(rejected_dispositions))
@@ -655,7 +701,8 @@ def main(argv=None, oci_module=None):
             "session_claim_preflight": "SUBJECT-MATCH-UNVERIFIED" if args.auth == "security-token" else "NOT-REQUESTED",
             "selected": selected.ocid, "workloads": [x.ocid for x in targets],
             "identity_scope": [x.ocid for x in identity_scopes], "policy_scope": [x.ocid for x in policy_scopes],
-            "collection_mode": "OPTION-B-WORKLOAD-ONLY" if args.option_b_workload_only else "FULL-OWNER-AUDIT",
+            "collection_mode": "OPTION-B-WORKLOAD-ONLY" if args.option_b_workload_only else "TECHNICAL-POLICIES-ONLY" if args.technical_controls_only else "FULL-OWNER-AUDIT",
+            "quota_policy_scope": [x.ocid for x in policy_scopes],
             "scca_root_ocid": args.scca_root_ocid, "discovery_scope": [x.ocid for x in catalog],
             "inventory_only": args.inventory_only, "inputs": inputs, "methods": sorted(planned_methods),
             "image_disposition_path": args.image_dispositions, "image_disposition_sha256": disposition_hash,
@@ -664,18 +711,29 @@ def main(argv=None, oci_module=None):
         c.image_dispositions = dispositions
         if args.option_b_workload_only:
             for target in targets:
-                for service in ("identity_membership", "ancestor_policies", "image_volume_metadata", "installed_packages"):
+                for service in ("identity_membership", "ancestor_policies", "quota_policies", "image_volume_metadata", "installed_packages"):
                     c.deferred(target, service, "Separate evidence from an already authorized owner; no new grant")
         else:
-            c.identities(catalog)
+            if not args.technical_controls_only:
+                c.identities(catalog)
             c.policies(policy_scopes)
-        for target in targets:
-            c.workloads(target)
-        c.host_gaps()
+            c.quota_policies(policy_scopes)
+        if not args.technical_controls_only:
+            for target in targets:
+                c.workloads(target)
+            c.host_gaps()
+        write_csv(str(out / "technical_controls.csv"), POLICY_CONTROL_FIELDS, c.policy_control_rows())
+        write_csv(str(out / "quota_policy_statements.csv"), POLICY_CONTROL_FIELDS, c.quota_rows)
         write_csv(str(out / "coverage.csv"), COVERAGE, c.ledger.coverage)
         # Preserve every structured error field returned by the shared helper.
         error_columns = list(dict.fromkeys(ERRORS + [key for row in c.ledger.errors for key in row]))
         write_csv(str(out / "collection_errors.csv"), error_columns, c.ledger.errors)
+        if args.technical_controls_only:
+            write_csv(str(out / "iam_policy_statements.csv"), FIELDS["policies"].split(","), c.rows["policies"])
+            summary = {"collection_mode": "TECHNICAL-POLICIES-ONLY", "collection_result": "INCOMPLETE" if c.ledger.incomplete else "POLICY-INVENTORY-COMPLETE", "control_result": "REVIEW-REQUIRED", "technical_policy_statements": len(c.policy_control_rows()), "quota_policy_statements": len(c.quota_rows), "collection_errors": len(c.ledger.errors)}
+            write_private_text(str(out / "summary.txt"), "".join(f"{key}={value}\n" for key, value in summary.items()))
+            print("Policy inventory evidence:", out, "\nNo effective control or compliance conclusion.")
+            return c.ledger.exit_code()
         write_csv(str(out / "review_gaps.csv"),
                   ["compartment_ocid", "compartment_name", "gap_code", "resource_id", "resource_name", "detail", "required_evidence"],
                   c.review_gaps)
@@ -699,7 +757,7 @@ def main(argv=None, oci_module=None):
         summary = dict(line.split("=", 1) for line in (out / "summary.txt").read_text().splitlines() if "=" in line)
         from collections import Counter
         counts = Counter(row["gap_code"] for row in c.review_gaps)
-        summary.update({"review_gaps": len(c.review_gaps), "terminated_skipped": c.terminated_skipped,
+        summary.update({"technical_policy_statements": len(c.policy_control_rows()), "quota_policy_statements": len(c.quota_rows), "review_gaps": len(c.review_gaps), "terminated_skipped": c.terminated_skipped,
                         "collection_errors": len(c.ledger.errors), "image_dispositions_applied": len(c.applied_dispositions),
                         "image_disposition_date_ineligible": len(rejected_dispositions),
                         "collection_result": "INCOMPLETE" if c.ledger.incomplete or int(summary.get("identity_gaps", "1")) else "PARTIAL-OWNER-EVIDENCE-REQUIRED" if args.option_b_workload_only else "COMPLETE",

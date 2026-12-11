@@ -17,6 +17,8 @@ checks = [
     (oci.identity.IdentityClient, "get_compartment", ["compartment_id"]),
     (oci.identity.IdentityClient, "list_compartments", ["compartment_id"]),
     (oci.identity.IdentityClient, "list_policies", ["compartment_id"]),
+    (oci.limits.QuotasClient, "list_quotas", ["compartment_id"]),
+    (oci.limits.QuotasClient, "get_quota", ["quota_id"]),
     (oci.identity.IdentityClient, "list_users", ["compartment_id"]),
     (oci.identity.IdentityClient, "list_groups", ["compartment_id"]),
     (oci.identity.IdentityClient, "list_user_group_memberships", ["compartment_id"]),
@@ -45,6 +47,7 @@ for client, method, parameters in checks:
 for model, fields in [
     (oci.os_management_hub.models.InstalledPackageSummary, ["software_sources", "name", "version"]),
     (oci.os_management_hub.models.SoftwareSourceDetails, ["display_name"]),
+    (oci.limits.models.Quota, ["id", "name", "compartment_id", "lifecycle_state", "statements"]),
     (oci.identity_domains.models.Group, ["id", "display_name", "members"]),
     (oci.identity_domains.models.DynamicResourceGroup, ["id", "ocid", "display_name", "matching_rule"]),
     (oci.core.models.Instance, ["source_details", "image_id", "lifecycle_state"]),

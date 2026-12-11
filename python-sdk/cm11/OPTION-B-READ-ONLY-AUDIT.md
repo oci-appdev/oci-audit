@@ -32,3 +32,7 @@ An existing authorized owner runs the original full collector using an existing 
 ## Release and ATO
 
 F07 verifies actual Default/OCI_Auditors mapping, existing synchronization/sign-in controls and membership using existing evidence, not a live membership-change experiment. F08 verifies the baseline, effective-access review and existing approved read paths, not all APIs under the auditor. F09 compares known objects from owner and auditor evidence, records remaining gaps and obtains independent acceptance of the exact candidate. No change or cutover of any OCI/AD resource, policy, user, scheduled job or configuration is in scope. Legacy job migration is a review-only release gate; an operator with separate authorization may decide later. Keep PR #3 draft; live evidence absent. No ATO claim.
+
+## Technical-control evidence clarification
+
+Primary controls are IAM policy and compartment quota policy statements. Existing authorized owner provides both. Optional Option B workload-only mode defers quota statements as well as IAM; no additional permission is requested. The policy-only mode is for existing authorized owners, not the baseline auditor.

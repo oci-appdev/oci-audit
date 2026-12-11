@@ -180,6 +180,7 @@ class Tests(unittest.TestCase):
         mi = NS(list_managed_instances=listing([vm]), list_managed_instance_installed_packages=listing([package]))
         empty = lambda method: NS(**{method: listing([])})
         clients = {"IdentityClient": identity, "IdentityDomainsClient": domain_client,
+                   "QuotasClient": empty("list_quotas"),
                    "ComputeClient": core, "ManagedInstanceClient": mi,
                    "SoftwareSourceClient": empty("list_software_sources"),
                    "ManagedInstanceGroupClient": empty("list_managed_instance_groups"),
@@ -227,6 +228,8 @@ class Tests(unittest.TestCase):
                 members = read_rows(evidence/"installer_entitlements.csv")
                 self.assertTrue(any(x["user_id"] == user.ocid and x["authorization_status"] == "AUTHORIZED" for x in members))
                 self.assertEqual(read_rows(evidence/"collection_errors.csv"), [])
+                self.assertEqual({x["policy_type"] for x in read_rows(evidence/"technical_controls.csv")}, {"IAM-POLICY"})
+                self.assertTrue((evidence/"supporting_inventory_controls.csv").exists())
                 self.assertTrue(any(x["principal_name"] == "Audit/Automation" and x["membership_status"] == "DYNAMIC-GROUP-RULE-RESOLVED" for x in members))
                 package.software_sources = []
                 self.assertEqual(m.main(args, fake_oci()), 0)
@@ -559,6 +562,9 @@ class Tests(unittest.TestCase):
             self.assertEqual(plan["policy_scope"],[])
             self.assertEqual(plan["workloads"],[CHILD])
             self.assertNotIn("get_boot_volume",plan["methods"])
+            self.assertNotIn("list_quotas",plan["methods"])
+            self.assertNotIn("get_quota",plan["methods"])
+            self.assertEqual(plan["quota_policy_scope"],[])
             self.assertIn("collection_result=PARTIAL-OWNER-EVIDENCE-REQUIRED",(out/"summary.txt").read_text())
             with (out/"coverage.csv").open() as stream:
                 rows = list(csv.DictReader(stream))
@@ -584,6 +590,60 @@ class Tests(unittest.TestCase):
                 check_session_claims(token,"ocid1.user.mock")
         with self.assertRaises(ValueError):
             require_session_lifetime(NS(auth_label="SECURITY-TOKEN",session_expires_at=int(time.time())+600))
+
+
+    def test_technical_policy_only_scope_and_statement_order(self):
+        import csv, json
+        from unittest.mock import Mock
+        identity = FakeIdentity()
+        identity.list_policies = Mock(side_effect=lambda oid, **kw: NS(data=[
+            NS(id="ocid1.policy.test", name="IAM", lifecycle_state="ACTIVE",
+               statements=["Allow group Test to read instances in tenancy"])
+        ] if oid == ROOT else []))
+        quota_id = "ocid1.quota.test"
+        statements = ["zero compute quotas in tenancy", "set compute quota standard-e4-core-count to 4 in compartment Workload"]
+        quotas = NS(list_quotas=Mock(side_effect=lambda oid, **kw: NS(data=[NS(id=quota_id)] if oid == ROOT else [])),
+                    get_quota=Mock(return_value=NS(data=NS(id=quota_id, name="Guardrails",
+                        compartment_id=ROOT, lifecycle_state="ACTIVE", statements=statements))))
+        with tempfile.TemporaryDirectory() as d:
+            args = ["-r","us-langley-1","--technical-controls-only","-c",CHILD,"--non-interactive",
+                    "--confirm-scope-ocid",CHILD,"--approve-scan","YES","-o",d]
+            with patch.object(m,"build_auth_context",return_value=NS(tenancy_id=ROOT,auth_label="MOCK",profile="DEFAULT")), \
+                 patch.object(m,"build_client",side_effect=lambda o,c,n,k,**kw: {"IdentityClient":identity,"QuotasClient":quotas}[k]), \
+                 patch.object(m.Collection,"identities",side_effect=AssertionError("Identity calls forbidden")), \
+                 patch.object(m.Collection,"workloads",side_effect=AssertionError("Workload calls forbidden")):
+                self.assertEqual(m.main(args,fake_oci()),0)
+            out = next(Path(d).iterdir())
+            plan = json.loads((out/"scan_plan.json").read_text())
+            self.assertEqual(set(plan["methods"]),m.POLICY_CONTROL_METHODS)
+            self.assertEqual(plan["quota_policy_scope"],[ROOT,CHILD])
+            self.assertEqual(plan["identity_scope"],[])
+            with (out/"technical_controls.csv").open() as stream:
+                rows = list(csv.DictReader(stream))
+            self.assertEqual([x["policy_type"] for x in rows],["IAM-POLICY","QUOTA-POLICY","QUOTA-POLICY"])
+            self.assertEqual([x["statement"] for x in rows[1:]], statements)
+            self.assertEqual([x["statement_index"] for x in rows[1:]], ["1","2"])
+            self.assertFalse((out/"software_inventory.csv").exists())
+            self.assertIn("control_result=REVIEW-REQUIRED",(out/"summary.txt").read_text())
+            self.assertEqual([x.args[0] for x in quotas.list_quotas.call_args_list],[ROOT,CHILD])
+
+    def test_quota_denial_and_malformed_not_empty_success(self):
+        from unittest.mock import Mock
+        qid = "ocid1.quota.test"
+        for payload in [NS(id=qid, compartment_id="wrong", name="Quota", lifecycle_state="ACTIVE", statements=["zero compute quotas in tenancy"]),
+                        NS(id=qid, compartment_id=CHILD, name="Quota", lifecycle_state="ACTIVE", statements=[]),
+                        RuntimeError("NotAuthorized")]:
+            client = NS(list_quotas=lambda *a,**kw:NS(data=[NS(id=qid)]),get_quota=Mock())
+            if isinstance(payload,Exception):
+                client.get_quota.side_effect=payload
+            else:
+                client.get_quota.return_value=NS(data=payload)
+            c=m.Collection(fake_oci(),None,None)
+            with patch.object(c,"client",return_value=client):
+                c.quota_policies([T])
+            self.assertEqual(c.ledger.exit_code(),3)
+            self.assertEqual(c.quota_rows,[])
+            self.assertTrue(c.ledger.errors)
 
 
 if __name__ == "__main__":
