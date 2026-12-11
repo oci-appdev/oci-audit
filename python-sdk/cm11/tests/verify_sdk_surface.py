@@ -82,7 +82,8 @@ with tempfile.TemporaryDirectory() as temp:
         "\nsecurity_token_file=" + str(token_path) + "\n")
     args = SimpleNamespace(auth="security-token", profile="AUDITOR_TEST",
                            config_file=str(config_path), region="us-langley-1")
-    with patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected network call")):
+    with patch("socket.socket.connect", side_effect=AssertionError("Unexpected network call")), \
+         patch("socket.getaddrinfo", side_effect=AssertionError("Unexpected DNS lookup")):
         ctx = module.build_auth_context(oci, args)
         assert ctx.config == {"region": args.region}
         assert isinstance(ctx.signer, oci.auth.signers.SecurityTokenSigner)
