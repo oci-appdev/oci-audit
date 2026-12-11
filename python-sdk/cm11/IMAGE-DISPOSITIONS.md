@@ -26,3 +26,7 @@ The pre-scan plan records the input hash and count. Only a matching current appr
 Oracle API reference: https://docs.oracle.com/en-us/iaas/tools/python/latest/api/core/client/oci.core.BlockstorageClient.html
 
 Oracle core IAM reference: https://docs.oracle.com/en-us/iaas/Content/Identity/Reference/corepolicyreference.htm — GetBootVolume requires VOLUME_INSPECT (inspect volumes); validate live policy and approved compartment scope.
+
+## Date-ineligible records and read-only boundary
+
+Expired and not-yet-valid rows are skipped and retained in image_dispositions_not_applied.csv with reason; input hash and counts retained. A fresh ambiguous 404 without a current applicable approval remains an error and exit 3. Invalid or inverted dates, duplicates, mismatched scope, missing fields and same owner/reviewer refuse startup. Do not delete images or modify OCI to obtain evidence. The optional Option B workload mode defers all image and boot-volume lookups to existing authorized owners; do not supply disposition files to that mode.
