@@ -520,9 +520,52 @@ def classify_capabilities(effect: str, action: str) -> list[str]:
 
 
 def principal_names(value: str) -> list[str]:
+    """Normalize OCI quoted principal names without splitting quoted commas.
+
+    A policy may reference 'Domain'/'Group', "Domain"/"Group", an unquoted
+    name, or group id <OCID>. Preserve the raw statement separately.
+    Malformed quotes remain unresolved rather than guessing a principal.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    quote = ""
+    for char in value:
+        if quote:
+            current.append(char)
+            if char == quote:
+                quote = ""
+        elif char in {"'", '"'}:
+            quote = char
+            current.append(char)
+        elif char == ",":
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    if quote:
+        return [normalized(value)]
+    parts.append("".join(current))
+
     names: list[str] = []
-    for item in value.split(","):
-        candidate = re.sub(r"^\s*(?:group|dynamic-group|service)\s+", "", item, flags=re.IGNORECASE).strip()
+    for part in parts:
+        candidate = re.sub(r"^\s*(?:group|dynamic-group|service)\s+", "", part, flags=re.IGNORECASE).strip()
+        if not candidate:
+            continue
+        id_match = re.fullmatch(r"id\s+(.+)", candidate, flags=re.IGNORECASE)
+        if id_match:
+            candidate = id_match.group(1).strip()
+        # OCI permits each domain/group segment to be independently quoted.
+        # Remove only a balanced quote pair enclosing a complete segment.
+        segments = re.split(r"\s*/\s*(?=(?:[^'\"]|'[^']*'|\"[^\"]*\")*$)", candidate)
+        cleaned: list[str] = []
+        for segment in segments:
+            segment = segment.strip()
+            if len(segment) >= 2 and segment[0] in {"'", '"'} and segment[-1] == segment[0]:
+                segment = segment[1:-1]
+            cleaned.append(segment)
+        candidate = "/".join(cleaned)
+        if id_match:
+            candidate = "id " + candidate
         if candidate:
             names.append(candidate)
     return names or [normalized(value)]
