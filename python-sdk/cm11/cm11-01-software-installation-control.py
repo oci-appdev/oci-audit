@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 from oci_audit_sdk import (
     ScopeItem, Ledger, ScanRefused, add_standard_arguments, build_auth_context,
     build_client, confirm_targets_interactively, error_record, iso, load_oci,
-    print_scan_plan, require_final_approval, resolve_scope, sdk_get, sdk_list,
+    print_scan_plan, require_final_approval, require_session_lifetime, resolve_scope, sdk_get, sdk_list,
     sdk_scim_list, selfcheck_allowlist, utc_now, validate_argument_combination,
     write_csv, write_private_text,
 )
@@ -638,9 +638,10 @@ def main(argv=None, oci_module=None):
         print("Source metadata and installed packages deferred to existing authorized owner." if args.option_b_workload_only else "Referenced boot volumes/images may reside in other compartments; approve metadata lookups only.")
         print("Image disposition input:", args.image_dispositions, "SHA256:", disposition_hash, "current rows:", len(dispositions), "date-ineligible rows:", len(rejected_dispositions))
         if args.auth == "security-token":
-            print("Expected auditor OCID (operator-declared, not authenticated identity):", args.expected_auditor_ocid)
+            print("Expected auditor OCID (locally matched unverified token subject; not authenticated identity):", args.expected_auditor_ocid)
             print("Independent OCI Audit principal verification is required for F08 acceptance.")
         require_final_approval(args, targets)
+        require_session_lifetime(context)
     except (Exception, KeyboardInterrupt) as exc:
         print("CM11 startup/refusal:", error_record(exc)["message"], file=sys.stderr)
         return 1
@@ -651,6 +652,7 @@ def main(argv=None, oci_module=None):
             "auth": context.auth_label, "profile": context.profile,
             "expected_auditor_ocid": args.expected_auditor_ocid,
             "auditor_identity_verification": "PENDING-INDEPENDENT-REVIEW" if args.auth == "security-token" else "NOT-REQUESTED",
+            "session_claim_preflight": "SUBJECT-MATCH-UNVERIFIED" if args.auth == "security-token" else "NOT-REQUESTED",
             "selected": selected.ocid, "workloads": [x.ocid for x in targets],
             "identity_scope": [x.ocid for x in identity_scopes], "policy_scope": [x.ocid for x in policy_scopes],
             "collection_mode": "OPTION-B-WORKLOAD-ONLY" if args.option_b_workload_only else "FULL-OWNER-AUDIT",
