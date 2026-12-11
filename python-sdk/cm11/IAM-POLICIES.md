@@ -1,6 +1,6 @@
 # CM11 V2 — proposed least-privilege auditor IAM policy
 
-Not deployed. The actual on-prem AD group and mapped OCI group are not known. Replace placeholders only after IAM owner verifies the existing federation mapping. The OCI group name is not an AD group name. Do not grant manage/use, broad domain administrator roles, or installer entitlements.
+Not deployed. The intended AD-sourced compliance role is `Compliance-Auditors` per the pinned SCCA design; its actual deployed AD and OCI immutable identifiers and membership are not verified. Replace placeholders only after IAM owner verifies the existing federation mapping. The OCI group name is not an AD group name. Do not grant manage/use, broad domain administrator roles, or installer entitlements.
 
 ## Candidate OCI policies
 
@@ -32,6 +32,10 @@ References:
 - https://docs.oracle.com/en-us/iaas/Content/Identity/policyreference/policyreference.htm
 - https://docs.oracle.com/en-us/iaas/Content/Identity/policieshow/Verbs.htm
 
-Record exact AD group ID, identity provider, OCI domain/group OCID, signed mapping approval, effective access review, positive list/get evidence, and independently reviewed negative write-access evidence. Do not attempt production mutation to test denial. Keep these records out of public Git.
+Record exact AD group SID/GUID/DN, identity provider, OCI domain/group OCID, signed mapping approval, effective access review, positive list/get evidence, and independently reviewed negative write-access evidence. Do not attempt production mutation to test denial. Keep these records out of public Git.
 
 F05: verify the auditor's approved Identity Domains directory read access to SCIM `list_dynamic_resource_groups` in every in-scope domain. Classic `inspect dynamic-groups` does not by itself establish this access. F04 uses GetBootVolume for lineage; Oracle's core IAM reference specifies VOLUME_INSPECT, covered by inspect volumes. Scope to authorized boot-volume compartments; test cross-compartment references. See [IMAGE-DISPOSITIONS.md](IMAGE-DISPOSITIONS.md).
+
+## F07 design baseline
+
+The pinned Stack 03 policy grants inspect all-resources, read audit-events, inspect policies, read log-groups and inspect tag-namespaces in the SCCA home tree. Do not duplicate already-effective inspect privileges; verify F08 gaps for package/image reads and authorized directory/ancestor/source visibility. See [AD-FEDERATION-VERIFICATION.md](AD-FEDERATION-VERIFICATION.md) for source references and acceptance.
