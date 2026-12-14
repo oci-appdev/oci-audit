@@ -1,0 +1,21 @@
+name: CPU monitor V4.2 network regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cpu-utilization-v4.2.sh'
+      - 'tests/test-cpu-utilization-v4.2.py'
+      - '.github/workflows/cpu-network-regression.yml'
+  pull_request:
+    paths:
+      - 'cpu-utilization-v4.2.sh'
+      - 'tests/test-cpu-utilization-v4.2.py'
+      - '.github/workflows/cpu-network-regression.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test-cpu-utilization-v4.2.py
