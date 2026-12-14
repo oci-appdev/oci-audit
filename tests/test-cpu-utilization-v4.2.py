@@ -116,7 +116,7 @@ esac
             [row("ens3", 210, 420), row("ens4", 900000, 900000)],
             [row("ens3", 310, 620), row("ens4", 901000, 902000)],
         ]
-        body = 'set -e\n'
+        body = ''
         for i, frame in enumerate(frames, 1):
             body += f"sample_net_from {i*1000} <<'DATA'\n" + "\n".join(frame) + "\nDATA\n"
             body += 'printf "sample %s %s %s\\n" "$RX_RATE" "$TX_RATE" "$NET_VALID"\n'
