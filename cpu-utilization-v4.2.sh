@@ -18,7 +18,7 @@
 set -uo pipefail
 
 # ----------------------------------------------------------------- options ---
-VERSION=4.2.0
+VERSION=4.2.1
 NETWORK_INFO=0
 NETWORK_ONLY=0
 NETWORK_MODE=0
@@ -62,7 +62,7 @@ cpu-utilization-v4.2.sh — real-time Linux resource monitor
   -d, --details        print VM inventory once and exit
   --identifiers        include OCIDs and detailed guest network identifiers (sensitive)
   --network-info       include IP/CIDR, MAC, routes, DNS and listeners (sensitive)
-  --network-details    print local network inventory/counters once and exit
+  --network-details    sample local counters twice, print network report and exit
   -V, --version        print version and exit
   -h, --help           show this help
 
@@ -327,13 +327,19 @@ declare -A NET_PREV=() NET_NEXT=()
 NET_PRIMARY=''
 NET_VALID=0
 sample_net() {
-  local row iface counters now elapsed=0 selected key previous rb rp re rd tb tp te td
-  local dr dt rr tr rx=0 tx=0 value ok
+  local now
+  now=$(io_clock_ms) || return
+  sample_net_from "$now" < /proc/net/dev
+}
+
+# Pure stdin parser with caller-supplied monotonic milliseconds for fixtures.
+sample_net_from() {
+  local now=$1 row iface counters elapsed=0 selected key previous rb rp re rd tb tp te td
+  local dr dt rr tr rx=0 tx=0 value ok rr_display tr_display
   local -a vals
   NET_IFACES=0 NET_VALID=0 RX_RATE=0 TX_RATE=0
   NET_COUNTER_ROWS=()
   NET_NEXT=()
-  now=$(io_clock_ms) || return
   if (( PREV_MS > 0 && now > PREV_MS )); then elapsed=$((now-PREV_MS)); fi
   while IFS= read -r row; do
     [[ "$row" == *:* ]] || continue
@@ -366,10 +372,12 @@ sample_net() {
     if (( selected )); then
       rx=$((rx+rb)); tx=$((tx+tb)); ((NET_IFACES++))
     fi
+    # Format only when requested by the network view/report; keep exact
+    # integers in the underlying counters and evidence lines.
     NET_COUNTER_ROWS+=("$iface | RX $rr B/s | TX $tr B/s"
       "  RX bytes $rb | packets $rp | errors $re | dropped $rd"
       "  TX bytes $tb | packets $tp | errors $te | dropped $td")
-  done < /proc/net/dev
+  done
   NET_PREV=()
   for key in "${!NET_NEXT[@]}"; do NET_PREV["$key"]=${NET_NEXT[$key]}; done
   RX_TOTAL=$rx; TX_TOTAL=$tx; PREV_MS=$now
@@ -1148,6 +1156,24 @@ network_section() {
   fi
   if [[ -z "$raw" ]]; then NETWORK_CONFIG+=("  none reported"); return; fi
   while IFS= read -r row; do
+    # ip -o address lines append a literal backslash and lifetime metadata.
+    # Drop only that suffix for address listings; leave route/rule text intact.
+    case "$title" in IPv4\ addresses*|IPv6\ addresses*) row=${row%%\\ valid_lft*} ;; esac
+    row=$(network_clean "$row") || continue
+    NETWORK_CONFIG+=("  $row")
+  done <<< "$raw"
+}
+
+# Read resolver files as inert text; never resolve names or invoke resolvectl.
+resolver_section() {
+  local title=$1 file=$2 raw row
+  NETWORK_CONFIG+=("$title")
+  if [[ ! -r "$file" ]]; then NETWORK_CONFIG+=("  unavailable"); return; fi
+  if ! raw=$(LC_ALL=C awk '$1=="nameserver" || $1=="search" || $1=="domain" || $1=="options" {print}' "$file" 2>/dev/null); then
+    NETWORK_CONFIG+=("  unavailable (read failed)"); return
+  fi
+  if [[ -z "$raw" ]]; then NETWORK_CONFIG+=("  none reported"); return; fi
+  while IFS= read -r row; do
     row=$(network_clean "$row") || continue
     NETWORK_CONFIG+=("  $row")
   done <<< "$raw"
@@ -1157,7 +1183,11 @@ init_network_config() {
   local path name state mtu speed mac raw row
   NETWORK_CONFIG=(); NET_PRIMARY=''
   NETWORK_CONFIG+=("NETWORK CONFIGURATION | $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    "Guest-visible interfaces (including virtual and loopback):")
+    "OCI configured shape bandwidth (not NIC speed): ${OCI_BANDWIDTH:-unavailable}$( [[ -n "${OCI_BANDWIDTH:-}" ]] && printf ' Gbps' )")
+  if (( NETWORK_ONLY )); then
+    NETWORK_CONFIG+=("  No IMDS queried in local-only report; use --network-info for OCI shape bandwidth.")
+  fi
+  NETWORK_CONFIG+=("Guest-visible interfaces (including virtual and loopback):")
   for path in /sys/class/net/*; do
     [[ -e "$path" ]] || continue
     name=${path##*/}; state='?'; mtu='?'; speed=''; mac=''
@@ -1195,16 +1225,10 @@ init_network_config() {
   else
     NETWORK_CONFIG+=("IP addresses, routes and rules unavailable (iproute2 ip not installed)")
   fi
-  NETWORK_CONFIG+=("DNS resolver configuration (/etc/resolv.conf; no lookups)")
-  if [[ -r /etc/resolv.conf ]]; then
-    raw=$(LC_ALL=C awk '$1=="nameserver" || $1=="search" || $1=="domain" || $1=="options" {print}' /etc/resolv.conf 2>/dev/null) || raw=''
-    if [[ -n "$raw" ]]; then
-      while IFS= read -r row; do
-        row=$(network_clean "$row") || continue
-        NETWORK_CONFIG+=("  $row")
-      done <<< "$raw"
-    else NETWORK_CONFIG+=("  none reported"); fi
-  else NETWORK_CONFIG+=("  unavailable"); fi
+  resolver_section "DNS resolver configuration (/etc/resolv.conf; no lookups)" /etc/resolv.conf
+  if [[ -r /run/systemd/resolve/resolv.conf ]]; then
+    resolver_section "systemd-resolved upstream resolver file (may omit per-link DNS)" /run/systemd/resolve/resolv.conf
+  fi
   if command -v ss >/dev/null 2>&1; then
     network_section "Local listening TCP/UDP sockets (numeric)" ss -H -lntu
   else NETWORK_CONFIG+=("Listening sockets unavailable (ss not installed)"); fi
@@ -1216,8 +1240,20 @@ network_rows() {
     "LIVE INTERFACE COUNTERS (/proc/net/dev; bytes, packets, errors, drops)"
     "Rates: n/a for first sample, resets or new interfaces."
     "Dashboard totals exclude loopback and common virtual interface names.")
-  if (( ${#NET_COUNTER_ROWS[@]} )); then NETWORK_LINES+=("${NET_COUNTER_ROWS[@]}")
-  else NETWORK_LINES+=("  unavailable"); fi
+  local row rx tx rx_h tx_h
+  for row in "${NET_COUNTER_ROWS[@]}"; do
+    # Preserve exact bytes/s and add readable binary-unit rates only when
+    # rendering details (not every dashboard sampling interval).
+    if [[ "$row" =~ ^(.+)\ \|\ RX\ ([0-9]+|n/a)\ B/s\ \|\ TX\ ([0-9]+|n/a)\ B/s$ ]]; then
+      rx=${BASH_REMATCH[2]}; tx=${BASH_REMATCH[3]}
+      rx_h='n/a'; tx_h='n/a'
+      [[ "$rx" == n/a ]] || rx_h="$(human "$rx")/s"
+      [[ "$tx" == n/a ]] || tx_h="$(human "$tx")/s"
+      row+=" (RX $rx_h | TX $tx_h; binary units)"
+    fi
+    NETWORK_LINES+=("$row")
+  done
+  (( ${#NET_COUNTER_ROWS[@]} )) || NETWORK_LINES+=("  unavailable")
 }
 
 render_network() {
@@ -1496,6 +1532,8 @@ if (( INTERACTIVE )); then printf '%s[?1049h%s[?25l' "$ESC" "$ESC"; fi
 # Standalone local network report needs no OCI IMDS request.
 if (( NETWORK_ONLY )); then
   init_network_config
+  sample_net
+  sleep "$INTERVAL"
   sample_net
   network_rows
   printf '%s\n' "${NETWORK_LINES[@]}"
