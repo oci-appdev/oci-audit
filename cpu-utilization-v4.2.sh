@@ -335,7 +335,7 @@ sample_net() {
 # Pure stdin parser with caller-supplied monotonic milliseconds for fixtures.
 sample_net_from() {
   local now=$1 row iface counters elapsed=0 selected key previous rb rp re rd tb tp te td
-  local dr dt rr tr rx=0 tx=0 value ok rr_display tr_display
+  local dr dt rr tr rx=0 tx=0 value ok
   local -a vals
   NET_IFACES=0 NET_VALID=0 RX_RATE=0 TX_RATE=0
   NET_COUNTER_ROWS=()
@@ -1158,7 +1158,7 @@ network_section() {
   while IFS= read -r row; do
     # ip -o address lines append a literal backslash and lifetime metadata.
     # Drop only that suffix for address listings; leave route/rule text intact.
-    case "$title" in IPv4\ addresses*|IPv6\ addresses*) row=${row%%\\ valid_lft*} ;; esac
+    case "$title" in IPv4\ addresses*|IPv6\ addresses*) row=${row%%\\*} ;; esac
     row=$(network_clean "$row") || continue
     NETWORK_CONFIG+=("  $row")
   done <<< "$raw"
@@ -1240,7 +1240,7 @@ network_rows() {
     "LIVE INTERFACE COUNTERS (/proc/net/dev; bytes, packets, errors, drops)"
     "Rates: n/a for first sample, resets or new interfaces."
     "Dashboard totals exclude loopback and common virtual interface names.")
-  local row rx tx rx_h tx_h
+  local row rx tx rx_h tx_h packets formatted prefix suffix
   for row in "${NET_COUNTER_ROWS[@]}"; do
     # Preserve exact bytes/s and add readable binary-unit rates only when
     # rendering details (not every dashboard sampling interval).
@@ -1250,6 +1250,13 @@ network_rows() {
       [[ "$rx" == n/a ]] || rx_h="$(human "$rx")/s"
       [[ "$tx" == n/a ]] || tx_h="$(human "$tx")/s"
       row+=" (RX $rx_h | TX $tx_h; binary units)"
+    elif [[ "$row" =~ ^(.*\|\ packets\ )([0-9]+)(\ \|.*)$ ]]; then
+      prefix=${BASH_REMATCH[1]}; packets=${BASH_REMATCH[2]}; suffix=${BASH_REMATCH[3]}
+      formatted=''
+      while (( ${#packets} > 3 )); do
+        formatted=",${packets: -3}$formatted"; packets=${packets:0:${#packets}-3}
+      done
+      row="$prefix$packets$formatted$suffix"
     fi
     NETWORK_LINES+=("$row")
   done
